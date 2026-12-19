@@ -504,13 +504,43 @@ pub fn verify_signed_manifest(
     approved_hosts: &[&str],
     max_artifact_size_bytes: u64,
 ) -> Result<VerifiedManifestTarget, AcquisitionError> {
+    verify_signed_manifest_inner(
+        manifest,
+        trusted_public_key_b64,
+        Some(approved_hosts),
+        max_artifact_size_bytes,
+    )
+}
+
+/// Verifies an offline/local signed `FPM-MANIFEST-V1` package manifest using the
+/// trusted ECDSA P-256 public key without requiring approved remote HTTPS hosts.
+/// Never accepts unsigned manifests or missing trusted verification keys.
+pub fn verify_signed_local_manifest(
+    manifest: &SignedAddonArtifactManifest,
+    trusted_public_key_b64: Option<&str>,
+    max_artifact_size_bytes: u64,
+) -> Result<VerifiedManifestTarget, AcquisitionError> {
+    verify_signed_manifest_inner(
+        manifest,
+        trusted_public_key_b64,
+        None,
+        max_artifact_size_bytes,
+    )
+}
+
+fn verify_signed_manifest_inner(
+    manifest: &SignedAddonArtifactManifest,
+    trusted_public_key_b64: Option<&str>,
+    approved_hosts_opt: Option<&[&str]>,
+    max_artifact_size_bytes: u64,
+) -> Result<VerifiedManifestTarget, AcquisitionError> {
     let trusted_pk = trusted_public_key_b64
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             AcquisitionError::new(
                 AcquisitionErrorKind::DownloadUnavailable,
-                "Trusted manifest public key is not configured; remote downloads remain disabled (download_unavailable).",
+                "Trusted manifest public key is not configured; remote downloads and unverified local imports remain disabled (download_unavailable).",
             )
         })?;
 
@@ -518,7 +548,10 @@ pub fn verify_signed_manifest(
         AcquisitionError::new(AcquisitionErrorKind::InvalidSignature, e)
     })?;
 
-    let approved_host_list = validate_approved_hosts_slice(approved_hosts)?;
+    let approved_host_list = match approved_hosts_opt {
+        Some(hosts) => validate_approved_hosts_slice(hosts)?,
+        None => Vec::new(),
+    };
 
     if manifest.schema_version != SIGNED_MANIFEST_SCHEMA_VERSION {
         return Err(AcquisitionError::new(
@@ -578,18 +611,31 @@ pub fn verify_signed_manifest(
 
     let lock_safe_id = validate_subsystem_catalog_binding(manifest, &expected_relative_path)?;
 
-    let approved_refs: Vec<&str> = approved_host_list.iter().map(String::as_str).collect();
-    let validated_url =
-        validate_model_download_url(&manifest.download_url, &approved_refs).map_err(|e| {
+    let (validated_url, sanitized_url) = if approved_hosts_opt.is_some() {
+        let approved_refs: Vec<&str> = approved_host_list.iter().map(String::as_str).collect();
+        let url = validate_model_download_url(&manifest.download_url, &approved_refs).map_err(|e| {
             AcquisitionError::new(AcquisitionErrorKind::ValidationRejected, e)
         })?;
 
-    if is_floating_latest_url_path(&validated_url.path) {
-        return Err(AcquisitionError::new(
-            AcquisitionErrorKind::ValidationRejected,
-            "Floating '/latest/' release URLs are disallowed; manifests must bind immutable versioned URLs.",
-        ));
-    }
+        if is_floating_latest_url_path(&url.path) {
+            return Err(AcquisitionError::new(
+                AcquisitionErrorKind::ValidationRejected,
+                "Floating '/latest/' release URLs are disallowed; manifests must bind immutable versioned URLs.",
+            ));
+        }
+        let clean = sanitize_model_url_for_log(&url.normalized_url);
+        (url, clean)
+    } else {
+        (
+            ValidatedModelUrl {
+                normalized_url: "local://verified-package".to_string(),
+                host: "local".to_string(),
+                port: 0,
+                path: "/verified-package".to_string(),
+            },
+            "local://verified-package".to_string(),
+        )
+    };
 
     let sig_b64 = manifest.signature.signature_b64.trim();
     if sig_b64.is_empty() {
@@ -616,8 +662,6 @@ pub fn verify_signed_manifest(
             ),
         ));
     }
-
-    let sanitized_url = sanitize_model_url_for_log(&validated_url.normalized_url);
 
     Ok(VerifiedManifestTarget {
         subsystem: manifest.subsystem,
@@ -1293,59 +1337,8 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
         ManagedResourceLock::acquire_with_validated_id(&canon_root, &target.lock_safe_id, "addon")
             .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::LockContended, e))?;
 
-    let verified_root = ensure_non_reparse_subdir(&canon_root, VERIFIED_SUBDIR, true)
-        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
-    let subsystem_dir =
-        ensure_non_reparse_subdir(&verified_root, target.subsystem.as_str(), true)
-            .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
-    let final_dir = subsystem_dir.join(&target.lock_safe_id);
-    ensure_inside_managed_root_for(&canon_root, &final_dir, "verified addon promotion")
-        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
-
-    if !req.config.replace_existing_confirmed && fs::symlink_metadata(&final_dir).is_ok() {
-        return Err(AcquisitionError::new(
-            AcquisitionErrorKind::PromotionFailed,
-            format!(
-                "Verified staged directory for '{}' is already occupied; explicit replacement confirmation is required.",
-                target.resource_id
-            ),
-        ));
-    }
-
-    let disk_req = target
-        .expected_size_bytes
-        .saturating_add(req.config.min_free_disk_margin_bytes);
-    let disk = check_available_disk_space(&canon_root, disk_req)
-        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::InsufficientDiskSpace, e))?;
-    if !disk.sufficient {
-        return Err(AcquisitionError::new(
-            AcquisitionErrorKind::InsufficientDiskSpace,
-            format!(
-                "Insufficient free disk space at '{}': {} bytes available, {} required.",
-                disk.path, disk.available_bytes, disk.required_bytes
-            ),
-        ));
-    }
-
-    let staging_root = ensure_non_reparse_subdir(&canon_root, STAGING_SUBDIR, true)
-        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
-    let staging_dir_name = format!(
-        "{}.{}.{}.{}",
-        target.lock_safe_id,
-        std::process::id(),
-        next_staging_seq(),
-        unix_nanos()
-    );
-    let staging_dir = staging_root.join(staging_dir_name);
-    ensure_inside_managed_root_for(&canon_root, &staging_dir, "remote addon staging")
-        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
-    fs::create_dir(&staging_dir).map_err(|e| {
-        AcquisitionError::new(
-            AcquisitionErrorKind::PromotionFailed,
-            format!("Failed creating staging directory: {}", e),
-        )
-    })?;
-
+    let (subsystem_dir, final_dir, staging_dir) =
+        prepare_acquisition_staging_dirs(&canon_root, &target, req.config)?;
     let mut staging_guard = StagingWorkspaceGuard {
         staging_dir: staging_dir.clone(),
         promoted: false,
@@ -1371,8 +1364,313 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
         &mut req.log_cb,
     )?;
 
-    emit_progress(
+    finalize_and_promote_staged_payload(
+        target,
+        &canon_root,
+        &subsystem_dir,
+        &final_dir,
+        &staging_dir,
+        &mut staging_guard,
+        &part_path,
+        payload_sha256,
+        redirects_followed,
+        req.config.replace_existing_confirmed,
+        req.cancel_flag,
         &mut req.progress_cb,
+        &mut req.log_cb,
+    )
+}
+
+/// Imports and stages a verified local package archive or executable matching an ECDSA P-256
+/// signed `FPM-MANIFEST-V1` manifest. Validates path confinement, reparse-free regular file,
+/// exact byte size, SHA-256 digest, ZIP-slip/symlink rules, and PE structure prior to promotion.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn acquire_local_with_signed_manifest_in_root<'a, 'p, 'l>(
+    managed_root: &Path,
+    local_package_path: &str,
+    manifest: &SignedAddonArtifactManifest,
+    trusted_public_key_b64: Option<&'a str>,
+    config: &'a ModelDownloadConfig,
+    cancel_flag: Option<&'a AtomicBool>,
+    mut progress_cb: Option<ModelProgressCb<'p>>,
+    mut log_cb: Option<ModelLogCb<'l>>,
+) -> Result<VerifiedAcquisitionResult, AcquisitionError> {
+    let target = verify_signed_local_manifest(
+        manifest,
+        trusted_public_key_b64,
+        config.max_artifact_size_bytes,
+    )?;
+
+    if check_cancelled(cancel_flag) {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::Cancelled,
+            format!("Local import of '{}' was cancelled before starting.", target.resource_id),
+        ));
+    }
+
+    let validated_local = crate::storage::validate_windows_local_path(local_package_path)
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::ValidationRejected, e))?;
+    let local_meta = fs::symlink_metadata(&validated_local).map_err(|e| {
+        AcquisitionError::new(
+            AcquisitionErrorKind::ValidationRejected,
+            format!("Local package '{}' is not accessible: {}", validated_local.display(), e),
+        )
+    })?;
+    if is_metadata_reparse_point(&local_meta) || !local_meta.is_file() {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::ValidationRejected,
+            "Local package path must be a regular non-reparse file.",
+        ));
+    }
+
+    let ext = validated_local
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match target.payload_kind {
+        AcquisitionPayloadKind::ZipArchive if ext != "zip" => {
+            return Err(AcquisitionError::new(
+                AcquisitionErrorKind::ValidationRejected,
+                "Manifest specifies zip_archive payload; local file must have a .zip extension.",
+            ));
+        }
+        AcquisitionPayloadKind::DirectBinary if ext != "exe" && ext != "aex" => {
+            return Err(AcquisitionError::new(
+                AcquisitionErrorKind::ValidationRejected,
+                "Manifest specifies direct_binary payload; local file must have an .exe or .aex extension.",
+            ));
+        }
+        _ => {}
+    }
+
+    let actual_size = local_meta.len();
+    if actual_size != target.expected_size_bytes {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::SizeMismatch,
+            format!(
+                "Local package size ({} bytes) does not match manifest expected_size_bytes ({} bytes).",
+                actual_size, target.expected_size_bytes
+            ),
+        ));
+    }
+
+    let canon_root = validate_managed_root_for(managed_root, true, "local addon acquisition")
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::ValidationRejected, e))?;
+    let _lock =
+        ManagedResourceLock::acquire_with_validated_id(&canon_root, &target.lock_safe_id, "addon")
+            .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::LockContended, e))?;
+
+    let (subsystem_dir, final_dir, staging_dir) =
+        prepare_acquisition_staging_dirs(&canon_root, &target, config)?;
+    let mut staging_guard = StagingWorkspaceGuard {
+        staging_dir: staging_dir.clone(),
+        promoted: false,
+    };
+
+    emit_progress(
+        &mut progress_cb,
+        "Verified signed manifest; hashing local package into staging",
+        5,
+        Some(0),
+        Some(target.expected_size_bytes),
+        false,
+    );
+
+    let part_path = staging_dir.join("payload.part");
+    let mut src_file = File::open(&validated_local).map_err(|e| {
+        AcquisitionError::new(
+            AcquisitionErrorKind::ValidationRejected,
+            format!("Failed opening local package '{}': {}", validated_local.display(), e),
+        )
+    })?;
+    let mut out_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&part_path)
+        .map_err(|e| {
+            AcquisitionError::new(
+                AcquisitionErrorKind::PromotionFailed,
+                format!("Failed creating staged package file: {}", e),
+            )
+        })?;
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    loop {
+        if check_cancelled(cancel_flag) {
+            return Err(AcquisitionError::new(
+                AcquisitionErrorKind::Cancelled,
+                format!("Local import of '{}' was cancelled.", target.resource_id),
+            ));
+        }
+        match src_file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let next_total = written.saturating_add(n as u64);
+                if next_total > target.expected_size_bytes || next_total > config.max_artifact_size_bytes {
+                    return Err(AcquisitionError::new(
+                        AcquisitionErrorKind::SizeMismatch,
+                        format!(
+                            "Local package read ({} bytes) exceeded expected size ({} bytes).",
+                            next_total, target.expected_size_bytes
+                        ),
+                    ));
+                }
+                out_file.write_all(&buf[..n]).map_err(|e| {
+                    AcquisitionError::new(
+                        AcquisitionErrorKind::PromotionFailed,
+                        format!("Failed writing staged local package chunk: {}", e),
+                    )
+                })?;
+                hasher.update(&buf[..n]);
+                written = next_total;
+                let pct = ((written.saturating_mul(85)) / target.expected_size_bytes).clamp(5, 90) as u8;
+                emit_progress(
+                    &mut progress_cb,
+                    "Verifying SHA-256 of local package in staging",
+                    pct,
+                    Some(written),
+                    Some(target.expected_size_bytes),
+                    false,
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(AcquisitionError::new(
+                    AcquisitionErrorKind::ValidationRejected,
+                    format!("Failed reading local package '{}': {}", validated_local.display(), e),
+                ));
+            }
+        }
+    }
+    out_file.sync_all().map_err(|e| {
+        AcquisitionError::new(
+            AcquisitionErrorKind::PromotionFailed,
+            format!("Failed syncing staged local package: {}", e),
+        )
+    })?;
+    drop(out_file);
+
+    if written != target.expected_size_bytes {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::SizeMismatch,
+            format!(
+                "Local package copied ({} bytes) did not match expected size ({} bytes).",
+                written, target.expected_size_bytes
+            ),
+        ));
+    }
+
+    let payload_sha256 = hex::encode(hasher.finalize());
+    if !payload_sha256.eq_ignore_ascii_case(&target.expected_sha256) {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::IntegrityMismatch,
+            format!(
+                "Local package SHA-256 mismatch for '{}' (expected {}, got {}).",
+                target.resource_id, target.expected_sha256, payload_sha256
+            ),
+        ));
+    }
+
+    finalize_and_promote_staged_payload(
+        target,
+        &canon_root,
+        &subsystem_dir,
+        &final_dir,
+        &staging_dir,
+        &mut staging_guard,
+        &part_path,
+        payload_sha256,
+        0,
+        config.replace_existing_confirmed,
+        cancel_flag,
+        &mut progress_cb,
+        &mut log_cb,
+    )
+}
+
+fn prepare_acquisition_staging_dirs(
+    canon_root: &Path,
+    target: &VerifiedManifestTarget,
+    config: &ModelDownloadConfig,
+) -> Result<(PathBuf, PathBuf, PathBuf), AcquisitionError> {
+    let verified_root = ensure_non_reparse_subdir(canon_root, VERIFIED_SUBDIR, true)
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
+    let subsystem_dir =
+        ensure_non_reparse_subdir(&verified_root, target.subsystem.as_str(), true)
+            .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
+    let final_dir = subsystem_dir.join(&target.lock_safe_id);
+    ensure_inside_managed_root_for(canon_root, &final_dir, "verified addon promotion")
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
+
+    if !config.replace_existing_confirmed && fs::symlink_metadata(&final_dir).is_ok() {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::PromotionFailed,
+            format!(
+                "Verified staged directory for '{}' is already occupied; explicit replacement confirmation is required.",
+                target.resource_id
+            ),
+        ));
+    }
+
+    let disk_req = target
+        .expected_size_bytes
+        .saturating_add(config.min_free_disk_margin_bytes);
+    let disk = check_available_disk_space(canon_root, disk_req)
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::InsufficientDiskSpace, e))?;
+    if !disk.sufficient {
+        return Err(AcquisitionError::new(
+            AcquisitionErrorKind::InsufficientDiskSpace,
+            format!(
+                "Insufficient free disk space at '{}': {} bytes available, {} required.",
+                disk.path, disk.available_bytes, disk.required_bytes
+            ),
+        ));
+    }
+
+    let staging_root = ensure_non_reparse_subdir(canon_root, STAGING_SUBDIR, true)
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
+    let staging_dir_name = format!(
+        "{}.{}.{}.{}",
+        target.lock_safe_id,
+        std::process::id(),
+        next_staging_seq(),
+        unix_nanos()
+    );
+    let staging_dir = staging_root.join(staging_dir_name);
+    ensure_inside_managed_root_for(canon_root, &staging_dir, "remote addon staging")
+        .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
+    fs::create_dir(&staging_dir).map_err(|e| {
+        AcquisitionError::new(
+            AcquisitionErrorKind::PromotionFailed,
+            format!("Failed creating staging directory: {}", e),
+        )
+    })?;
+
+    Ok((subsystem_dir, final_dir, staging_dir))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_and_promote_staged_payload(
+    target: VerifiedManifestTarget,
+    canon_root: &Path,
+    subsystem_dir: &Path,
+    final_dir: &Path,
+    staging_dir: &Path,
+    staging_guard: &mut StagingWorkspaceGuard,
+    part_path: &Path,
+    payload_sha256: String,
+    redirects_followed: usize,
+    replace_existing_confirmed: bool,
+    cancel_flag: Option<&AtomicBool>,
+    progress_cb: &mut Option<ModelProgressCb<'_>>,
+    log_cb: &mut Option<ModelLogCb<'_>>,
+) -> Result<VerifiedAcquisitionResult, AcquisitionError> {
+    emit_progress(
+        progress_cb,
         "Validating staged payload and binary structure",
         93,
         Some(target.expected_size_bytes),
@@ -1382,14 +1680,14 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
 
     let (_, target_file_sha256) = match target.payload_kind {
         AcquisitionPayloadKind::DirectBinary => {
-            stage_direct_binary_payload(&canon_root, &staging_dir, &part_path, &target)?
+            stage_direct_binary_payload(canon_root, staging_dir, part_path, &target)?
         }
         AcquisitionPayloadKind::ZipArchive => {
-            stage_zip_archive_payload(&canon_root, &staging_dir, &part_path, &target)?
+            stage_zip_archive_payload(canon_root, staging_dir, part_path, &target)?
         }
     };
 
-    if check_cancelled(req.cancel_flag) {
+    if check_cancelled(cancel_flag) {
         return Err(AcquisitionError::new(
             AcquisitionErrorKind::Cancelled,
             format!("Acquisition of '{}' was cancelled before promotion.", target.resource_id),
@@ -1446,20 +1744,20 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
     })?;
     drop(rf);
 
-    if let Ok(dest_meta) = fs::symlink_metadata(&final_dir) {
+    if let Ok(dest_meta) = fs::symlink_metadata(final_dir) {
         if is_metadata_reparse_point(&dest_meta) {
             return Err(AcquisitionError::new(
                 AcquisitionErrorKind::PromotionFailed,
                 "Destination directory is a reparse point; refusing promotion.",
             ));
         }
-        if !req.config.replace_existing_confirmed {
+        if !replace_existing_confirmed {
             return Err(AcquisitionError::new(
                 AcquisitionErrorKind::PromotionFailed,
                 "Destination directory is occupied; explicit confirmation is required.",
             ));
         }
-        check_existing_tree_reparse_free(&final_dir)
+        check_existing_tree_reparse_free(final_dir)
             .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
 
         let backup_dir = subsystem_dir.join(format!(
@@ -1468,14 +1766,14 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
             std::process::id(),
             next_staging_seq()
         ));
-        fs::rename(&final_dir, &backup_dir).map_err(|e| {
+        fs::rename(final_dir, &backup_dir).map_err(|e| {
             AcquisitionError::new(
                 AcquisitionErrorKind::PromotionFailed,
                 format!("Unable to back up existing verified directory: {}", e),
             )
         })?;
-        if let Err(rename_err) = fs::rename(&staging_dir, &final_dir) {
-            let _ = fs::rename(&backup_dir, &final_dir);
+        if let Err(rename_err) = fs::rename(staging_dir, final_dir) {
+            let _ = fs::rename(&backup_dir, final_dir);
             return Err(AcquisitionError::new(
                 AcquisitionErrorKind::PromotionFailed,
                 format!("Failed promoting staged addon ({}); previous copy restored.", rename_err),
@@ -1484,7 +1782,7 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
         staging_guard.promoted = true;
         let _ = remove_dir_no_follow(&backup_dir);
     } else {
-        fs::rename(&staging_dir, &final_dir).map_err(|e| {
+        fs::rename(staging_dir, final_dir).map_err(|e| {
             AcquisitionError::new(
                 AcquisitionErrorKind::PromotionFailed,
                 format!("Failed promoting verified staged addon: {}", e),
@@ -1498,7 +1796,7 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
         .map_err(|e| AcquisitionError::new(AcquisitionErrorKind::PromotionFailed, e))?;
 
     emit_progress(
-        &mut req.progress_cb,
+        progress_cb,
         "Verified acquisition staged cleanly",
         100,
         Some(target.expected_size_bytes),
@@ -1506,7 +1804,7 @@ pub(crate) fn acquire_with_signed_manifest_and_transport_in_root<'a, 'p, 'l>(
         true,
     );
     emit_log(
-        &mut req.log_cb,
+        log_cb,
         "info",
         &format!(
             "Verified and staged '{}' ({}) v{} from {} (manifest P-256 verified; Authenticode unresolved).",

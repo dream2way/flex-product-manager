@@ -792,6 +792,7 @@ interface HelperBinariesSectionProps {
   lastHelperOutcomes?: Record<string, HelperOutcomeRecord>;
   rowJobs?: Record<string, BusyJob>;
   onInstallHelper?: (helperId: string) => Promise<void>;
+  onImportLocalHelper?: (helper: HelperBinaryDiscoveryStatus) => Promise<void>;
   onUpdateHelper?: (helperId: string) => Promise<void>;
   onRequestRollbackHelper?: (helper: HelperBinaryDiscoveryStatus) => void;
   onRequestRemoveHelper?: (helper: HelperBinaryDiscoveryStatus) => void;
@@ -805,6 +806,7 @@ export const HelperBinariesSection: React.FC<HelperBinariesSectionProps> = ({
   lastHelperOutcomes = {},
   rowJobs = {},
   onInstallHelper,
+  onImportLocalHelper,
   onUpdateHelper,
   onRequestRollbackHelper,
   onRequestRemoveHelper,
@@ -816,6 +818,7 @@ export const HelperBinariesSection: React.FC<HelperBinariesSectionProps> = ({
   const managementEnabled = Boolean(
     activeHelperOperations ||
       onInstallHelper ||
+      onImportLocalHelper ||
       onUpdateHelper ||
       onRequestRollbackHelper ||
       onRequestRemoveHelper ||
@@ -985,6 +988,22 @@ export const HelperBinariesSection: React.FC<HelperBinariesSectionProps> = ({
                             onClick={() => void onInstallHelper(helper.helper_id)}
                           >
                             Install
+                          </button>
+                        )}
+                        {!helper.installed && onImportLocalHelper && (
+                          <button
+                            type="button"
+                            className="sm"
+                            disabled={preview || isBusy}
+                            title={
+                              policy && !policy.trusted_manifest_public_key_configured
+                                ? "Verified import requires signed FPM-MANIFEST-V1 manifest and trusted ECDSA P-256 verification key"
+                                : `Import verified local package for ${helper.display_name}`
+                            }
+                            aria-label={`Import Signed Package ${helper.display_name}`}
+                            onClick={() => void onImportLocalHelper(helper)}
+                          >
+                            Import Signed Package…
                           </button>
                         )}
                         {helper.installed &&

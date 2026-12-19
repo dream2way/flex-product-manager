@@ -5631,21 +5631,26 @@ fn media_error_to_command_error(err: MediaSubtitleError) -> PythonCommandError {
     PythonCommandError::new(&err.code, err.message, true, hint)
 }
 
-#[tauri::command]
-pub fn pick_video_file() -> Result<Option<String>, String> {
+fn open_file_picker_dialog(
+    filter: &str,
+    title: &str,
+    context_label: &str,
+) -> Result<Option<String>, String> {
     let ps_exe = storage::resolve_system_executable("powershell")?;
     let script = concat!(
         "Add-Type -AssemblyName System.Windows.Forms; ",
         "$dlg = New-Object System.Windows.Forms.OpenFileDialog; ",
-        "$dlg.Filter = 'Supported Video Files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v)|*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v'; ",
-        "$dlg.Title = 'Select Local Video File'; ",
+        "$dlg.Filter = $env:FPM_DLG_FILTER; ",
+        "$dlg.Title = $env:FPM_DLG_TITLE; ",
         "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
         "Write-Output $dlg.FileName }"
     );
     let out = std::process::Command::new(ps_exe)
+        .env("FPM_DLG_FILTER", filter)
+        .env("FPM_DLG_TITLE", title)
         .args(["-NoProfile", "-STA", "-Command", script])
         .output()
-        .map_err(|e| format!("Failed opening video file picker dialog: {}", e))?;
+        .map_err(|e| format!("Failed opening {} file picker dialog: {}", context_label, e))?;
     if !out.status.success() {
         return Ok(None);
     }
@@ -5655,6 +5660,24 @@ pub fn pick_video_file() -> Result<Option<String>, String> {
     } else {
         Ok(Some(chosen))
     }
+}
+
+#[tauri::command]
+pub fn pick_video_file() -> Result<Option<String>, String> {
+    open_file_picker_dialog(
+        "Supported Video Files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v)|*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v",
+        "Select Local Video File",
+        "video",
+    )
+}
+
+#[tauri::command]
+pub fn pick_local_helper_package() -> Result<Option<String>, String> {
+    open_file_picker_dialog(
+        "Helper Package or Executable (*.zip;*.exe)|*.zip;*.exe",
+        "Select Signed Helper Package (.zip or .exe)",
+        "helper package",
+    )
 }
 
 #[tauri::command]
@@ -5944,6 +5967,88 @@ pub async fn install_or_update_helper_binary(
         PythonCommandError::new(
             "internal_error",
             format!("Helper binary install worker failed: {}", e),
+            true,
+            None,
+        )
+    })?
+}
+
+#[tauri::command]
+pub async fn import_local_helper_package(
+    app: AppHandle,
+    op_registry: State<'_, PythonOperationRegistry>,
+    helper_id: String,
+    local_package_path: String,
+    signed_manifest_json: String,
+    operation_id: Option<String>,
+) -> Result<HelperProvisionResult, PythonCommandError> {
+    let entry = helper_binaries::lookup_helper_binary(&helper_id)
+        .map_err(|e| PythonCommandError::new("invalid_input", e, true, None))?;
+    let validated_local = storage::validate_windows_local_path(&local_package_path)
+        .map_err(|e| PythonCommandError::new("invalid_input", e, true, None))?;
+    let local_str = validated_local.to_string_lossy().to_string();
+    let target_key = format!("helper:{}", entry.id);
+    let (op_id, cancel_flag, _guard) = op_registry.register_targeted_operation(
+        "helper-imp",
+        "helper_operation",
+        &target_key,
+        entry.id,
+        operation_id.as_deref(),
+    )?;
+
+    let tools_root = helper_binaries::default_managed_tools_root()
+        .map_err(model_backend_error_to_command_error)?;
+    let state_arc = op_registry.state_arc();
+    let app_prog = app.clone();
+    let app_log = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut bridge = MonotonicProgressBridge::new(op_id.clone(), entry.id, |ev| {
+            PythonOperationRegistry::update_progress_in_state(&state_arc, &ev);
+            let _ = app_prog.emit("pm-progress", ev);
+        });
+        bridge.on_progress(
+            &format!("Verifying trusted signature and local package for '{}'...", entry.display_name),
+            1,
+            None,
+            None,
+            false,
+        );
+        let mut pcb = |stage: &str, pct: u8, got: Option<u64>, total: Option<u64>, done: bool| {
+            bridge.on_progress(stage, pct, got, total, done);
+        };
+        let mut lcb = |lvl: &str, msg: &str| {
+            emit_log(&app_log, lvl, msg.to_string());
+        };
+        let res = helper_binaries::import_local_helper_package_in_root(
+            &tools_root,
+            entry.id,
+            &op_id,
+            &local_str,
+            &signed_manifest_json,
+            Some(&cancel_flag),
+            Some(&mut pcb),
+            Some(&mut lcb),
+        );
+        match res {
+            Ok(ok) => {
+                bridge.ensure_done(&ok.message);
+                emit_log(&app_log, "info", ok.message.clone());
+                Ok(ok)
+            }
+            Err(err) => {
+                let cmd_err = helper_error_to_command_error(err);
+                bridge.ensure_done(&cmd_err.message);
+                emit_log(&app_log, "warn", cmd_err.message.clone());
+                Err(cmd_err)
+            }
+        }
+    })
+    .await
+    .map_err(|e| {
+        PythonCommandError::new(
+            "internal_error",
+            format!("Helper package local import worker failed: {}", e),
             true,
             None,
         )

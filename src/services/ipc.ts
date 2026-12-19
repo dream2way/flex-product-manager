@@ -2076,6 +2076,37 @@ function assertAllowlistedHelperId(helperId: string): string {
   return trimmed;
 }
 
+export async function pickLocalHelperPackage(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return invoke<string | null>("pick_local_helper_package");
+}
+
+export async function importLocalHelperPackage(
+  helperId: string,
+  localPackagePath: string,
+  signedManifestJson = "{}",
+  operationId: string | null = null
+): Promise<HelperProvisionResult> {
+  const validId = assertAllowlistedHelperId(helperId);
+  const trimmedPath = localPackagePath.trim();
+  if (!trimmedPath) {
+    throw new Error("Local helper package path cannot be empty.");
+  }
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "Local helper package import requires the desktop Tauri runtime."
+    );
+  }
+  return invoke<HelperProvisionResult>("import_local_helper_package", {
+    helperId: validId,
+    localPackagePath: trimmedPath,
+    signedManifestJson,
+    operationId,
+  });
+}
+
 export async function installOrUpdateHelperBinary(
   helperId: string,
   signedManifestJson = "{}",

@@ -224,6 +224,7 @@ test("helperBinaryStateBadge maps installed_verified and management UI renders v
       },
       rowJobs: {},
       onInstallHelper: async () => {},
+      onImportLocalHelper: async () => {},
       onUpdateHelper: async () => {},
       onRequestRollbackHelper: () => {},
       onRequestRemoveHelper: () => {},
@@ -239,6 +240,7 @@ test("helperBinaryStateBadge maps installed_verified and management UI renders v
   assert.match(html, /Last run \(completed\): Installed FFmpeg v7\.1\.0/);
   assert.match(html, /Last run \(blocked\): Download unavailable/);
   assert.match(html, /aria-label="Update FFmpeg"/);
+  assert.match(html, /aria-label="Import Signed Package yt-dlp"/);
   assert.match(html, /aria-label="Rollback FFmpeg"/);
   assert.match(html, /aria-label="Remove FFmpeg"/);
   const ytBtn = html.match(/<button[^>]*aria-label="Install yt-dlp"[^>]*>/)?.[0] ?? "";
@@ -268,6 +270,7 @@ test("HelperBinariesSection disables conflicting buttons, renders ProgressBar + 
         },
       },
       onInstallHelper: async () => {},
+      onImportLocalHelper: async () => {},
       onUpdateHelper: async () => {},
       onRequestRollbackHelper: () => {},
       onRequestRemoveHelper: () => {},
@@ -305,6 +308,14 @@ test("HelperBinariesSection disables conflicting buttons, renders ProgressBar + 
 
 test("Helper IPC wrappers enforce allowlist, confirmation, op-ID validation, and exact Tauri commands", async () => {
   await assert.rejects(() => ipc.installOrUpdateHelperBinary("bin:unknown"), /Unsupported helper/);
+  await assert.rejects(
+    () => ipc.importLocalHelperPackage("bin:unknown", "C:\\Temp\\ffmpeg.zip", "{}"),
+    /Unsupported helper/
+  );
+  await assert.rejects(
+    () => ipc.importLocalHelperPackage("bin:ffmpeg", "   ", "{}"),
+    /cannot be empty/
+  );
   await assert.rejects(() => ipc.removeHelperBinary("bin:ffmpeg", false), /Explicit confirmation/);
   await assert.rejects(() => ipc.rollbackHelperBinary("bin:ffmpeg", false), /Explicit confirmation/);
   await assert.rejects(() => ipc.cancelHelperOperation("  "), /Invalid helper operation ID/);
@@ -312,6 +323,8 @@ test("Helper IPC wrappers enforce allowlist, confirmation, op-ID validation, and
   globalThis.window = { __TAURI_INTERNALS__: {} };
   recordedInvokes.length = 0;
   try {
+    await ipc.pickLocalHelperPackage();
+    await ipc.importLocalHelperPackage("bin:ffmpeg", "C:\\Temp\\ffmpeg.zip", "{}", "op-imp-1");
     await ipc.installOrUpdateHelperBinary("bin:ffmpeg", "{}", "op-h-1");
     await ipc.removeHelperBinary("bin:yt-dlp", true, "op-h-2");
     await ipc.rollbackHelperBinary("bin:ffmpeg", true, "op-h-3");
@@ -320,6 +333,8 @@ test("Helper IPC wrappers enforce allowlist, confirmation, op-ID validation, and
     assert.deepEqual(
       recordedInvokes.map((r) => r.cmd),
       [
+        "pick_local_helper_package",
+        "import_local_helper_package",
         "install_or_update_helper_binary",
         "remove_helper_binary_command",
         "rollback_helper_binary_command",
@@ -335,5 +350,6 @@ test("Helper IPC wrappers enforce allowlist, confirmation, op-ID validation, and
   assert.ok(appSrc.includes("inFlightHelperOpsRef"));
   assert.ok(appSrc.includes("Promise.all([refreshHelperBinaries(), refreshMediaReadiness()])"));
   assert.ok(appSrc.includes("onInstallHelper={handleInstallOrUpdateHelper}"));
+  assert.ok(appSrc.includes("onImportLocalHelper={handleImportLocalHelperPackage}"));
   assert.ok(appSrc.includes("onRequestRemoveHelper={handleRequestRemoveHelper}"));
 });

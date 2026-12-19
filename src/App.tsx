@@ -65,6 +65,7 @@ import {
   inspectVideoInputFile,
   installOrUpdateCompanionApp,
   installOrUpdateHelperBinary,
+  importLocalHelperPackage,
   installOrUpdateNativePlugin,
   installPackageZip,
   launchCompanionApp,
@@ -81,6 +82,7 @@ import {
   parsePythonCommandError,
   pickBackupJsonFile,
   pickDirectory,
+  pickLocalHelperPackage,
   pickVideoFile,
   pickZipFile,
   prefetchSttEngineWeights,
@@ -2757,6 +2759,70 @@ export const App: React.FC = () => {
     [pushLog, refreshHelperBinaries, refreshMediaReadiness, showToast]
   );
 
+  const handleImportLocalHelperPackage = useCallback(
+    async (helper: HelperBinaryDiscoveryStatus) => {
+      if (inFlightHelperOpsRef.current.has(helper.helper_id)) {
+        showToast(`Operation already running for '${helper.display_name}'.`, true);
+        return;
+      }
+      try {
+        const picked = await pickLocalHelperPackage();
+        if (!picked) {
+          return;
+        }
+        inFlightHelperOpsRef.current.add(helper.helper_id);
+        const opId = `helper-imp-${Date.now()}`;
+        setActiveHelperOperations((prev) => ({ ...prev, [helper.helper_id]: opId }));
+        try {
+          const res = await importLocalHelperPackage(helper.helper_id, picked, "{}", opId);
+          pushLog("info", res.message);
+          showToast(res.message);
+          setLastHelperOutcomes((prev) => ({
+            ...prev,
+            [helper.helper_id]: {
+              operationId: opId,
+              helperId: helper.helper_id,
+              status: "completed",
+              message: res.message,
+            },
+          }));
+          await Promise.all([refreshHelperBinaries(), refreshMediaReadiness()]);
+        } catch (err) {
+          const parsed = parsePythonCommandError(err);
+          const msg = formatIpcError(err);
+          const outcomeStatus: HelperOutcomeRecord["status"] =
+            parsed?.code === "operation_cancelled"
+              ? "cancelled"
+              : parsed?.code === "download_unavailable"
+              ? "blocked"
+              : "failed";
+          pushLog("warn", `Helper '${helper.helper_id}' local import blocked/failed: ${msg}`);
+          showToast(msg, outcomeStatus !== "cancelled");
+          setLastHelperOutcomes((prev) => ({
+            ...prev,
+            [helper.helper_id]: {
+              operationId: opId,
+              helperId: helper.helper_id,
+              status: outcomeStatus,
+              message: msg,
+            },
+          }));
+          await Promise.all([refreshHelperBinaries(), refreshMediaReadiness()]);
+        } finally {
+          inFlightHelperOpsRef.current.delete(helper.helper_id);
+          setActiveHelperOperations((prev) => {
+            const next = { ...prev };
+            delete next[helper.helper_id];
+            return next;
+          });
+        }
+      } catch (err) {
+        showToast(formatIpcError(err), true);
+      }
+    },
+    [pushLog, refreshHelperBinaries, refreshMediaReadiness, showToast]
+  );
+
   const handleRequestRemoveHelper = useCallback(
     (helper: HelperBinaryDiscoveryStatus) => {
       if (inFlightHelperOpsRef.current.has(helper.helper_id)) {
@@ -3856,6 +3922,7 @@ export const App: React.FC = () => {
             activeHelperOperations={activeHelperOperations}
             lastHelperOutcomes={lastHelperOutcomes}
             onInstallHelper={handleInstallOrUpdateHelper}
+            onImportLocalHelper={handleImportLocalHelperPackage}
             onUpdateHelper={handleInstallOrUpdateHelper}
             onRequestRollbackHelper={handleRequestRollbackHelper}
             onRequestRemoveHelper={handleRequestRemoveHelper}

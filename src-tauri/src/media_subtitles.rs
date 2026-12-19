@@ -528,12 +528,23 @@ pub fn inspect_extracted_audio(raw_path: &str) -> Result<ExtractedAudioInfo, Med
             None,
         )
     })?;
-    if channels == 0 || sample_rate_hz == 0 || byte_rate == 0 {
+    if audio_format_code != 1 || channels == 0 || sample_rate_hz == 0 || byte_rate == 0 || bits_per_sample == 0 {
         return Err(MediaSubtitleError::new(
             MediaSubtitleErrorKind::AudioInvalid,
             format!(
-                "WAV '{}' declares invalid audio rate parameters (channels={}, hz={}, byte_rate={}).",
-                filename, channels, sample_rate_hz, byte_rate
+                "WAV '{}' is not a valid uncompressed PCM stream (format={}, channels={}, hz={}, bits={}, byte_rate={}).",
+                filename, audio_format_code, channels, sample_rate_hz, bits_per_sample, byte_rate
+            ),
+            None,
+            None,
+        ));
+    }
+    if data_bytes == 0 || size_bytes < u64::from(data_bytes).saturating_add(44) {
+        return Err(MediaSubtitleError::new(
+            MediaSubtitleErrorKind::AudioInvalid,
+            format!(
+                "WAV '{}' is empty or truncated (size={} bytes, data_bytes={}).",
+                filename, size_bytes, data_bytes
             ),
             None,
             None,
@@ -962,6 +973,25 @@ where
             return Err(err);
         }
     };
+    if staged_info.audio_format_code != 1
+        || staged_info.sample_rate_hz != 16000
+        || staged_info.channels != 1
+        || staged_info.bits_per_sample != 16
+    {
+        let _ = fs::remove_file(&staging_wav_path);
+        return Err(MediaSubtitleError::new(
+            MediaSubtitleErrorKind::AudioInvalid,
+            format!(
+                "Extracted WAV did not match expected 16 kHz mono 16-bit PCM format (got {} Hz, {} ch, {}-bit, fmt {}).",
+                staged_info.sample_rate_hz,
+                staged_info.channels,
+                staged_info.bits_per_sample,
+                staged_info.audio_format_code
+            ),
+            None,
+            None,
+        ));
+    }
 
     fs::rename(&staging_wav_path, &final_wav_path).map_err(|e| {
         let _ = fs::remove_file(&staging_wav_path);
@@ -1805,6 +1835,183 @@ fn main() {
         assert!(
             remaining.is_empty(),
             "cancellation must remove temporary staging files"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn day14_verified_ffmpeg_mov_extraction_enforces_absolute_path_and_16khz_mono_wav() {
+        use crate::helper_binaries::import_local_helper_package_with_key_in_root;
+        use crate::model_manager::ModelDownloadConfig;
+        use crate::remote_acquisition::{
+            canonical_signed_manifest_message, AcquisitionPayloadKind, ManifestSignatureMetadata,
+            SignedAddonArtifactManifest, SIGNED_MANIFEST_FORMAT, SIGNED_MANIFEST_SCHEMA_VERSION,
+            SIGNED_MANIFEST_SIGNATURE_ALG,
+        };
+        use sha2::{Digest, Sha256};
+
+        let root = fresh_temp_dir("mov_verified_extract");
+        let tools_dir = root.join("tools");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+
+        // Synthetic QuickTime MOV input (ftypqt  )
+        let mov_path = root.join("IMG_5981_synthetic.MOV");
+        let mut mov_bytes = Vec::from(&b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  "[..]);
+        mov_bytes.extend_from_slice(&[0x5Au8; 128]);
+        fs::write(&mov_path, &mov_bytes).unwrap();
+        let mov_orig_sha = compute_file_sha256(&mov_path).unwrap();
+
+        let mov_info = inspect_video_input(&mov_path.to_string_lossy()).expect("MOV validates");
+        assert_eq!(mov_info.extension, "mov");
+        assert_eq!(mov_info.format_label, "QuickTime / MOV container (ISO BMFF)");
+        assert!(mov_info.valid);
+
+        // Compile synthetic PE ffmpeg that asserts args order and emits 16 kHz mono 16-bit PCM WAV
+        let raw_ff_exe = root.join("ffmpeg_src.exe");
+        let ff_code = r#"
+use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let exe_path = std::env::current_exe().unwrap();
+    assert!(exe_path.is_absolute(), "ffmpeg must run via absolute managed path");
+    if args.iter().any(|a| a == "-version") {
+        println!("ffmpeg version 7.1.0-day14-test");
+        return;
+    }
+    assert!(args.windows(2).any(|w| w[0] == "-ar" && w[1] == "16000"));
+    assert!(args.windows(2).any(|w| w[0] == "-ac" && w[1] == "1"));
+    assert!(args.windows(2).any(|w| w[0] == "-acodec" && w[1] == "pcm_s16le"));
+    let out_path = args.last().expect("output path");
+    let data_len: u32 = 32000;
+    let riff_size: u32 = 36 + data_len;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 1);
+    std::fs::File::create(out_path).unwrap().write_all(&wav).unwrap();
+}
+"#;
+        compile_mock_ffmpeg(&root.join("ff_src.rs"), &raw_ff_exe, ff_code);
+        let payload = fs::read(&raw_ff_exe).unwrap();
+
+        let key = crate::crypto_p256::test_support::EphemeralP256TestKey::generate();
+        let mut manifest = SignedAddonArtifactManifest {
+            schema_version: SIGNED_MANIFEST_SCHEMA_VERSION,
+            subsystem: crate::remote_acquisition::AddonSubsystem::HelperBinary,
+            resource_id: "bin:ffmpeg".to_string(),
+            version: "7.1.0".to_string(),
+            download_url: "https://cdn.example.invalid/ffmpeg/7.1.0/ffmpeg.exe".to_string(),
+            payload_kind: AcquisitionPayloadKind::DirectBinary,
+            expected_size_bytes: payload.len() as u64,
+            expected_sha256: hex::encode(Sha256::digest(&payload)),
+            expected_relative_path: "ffmpeg.exe".to_string(),
+            signature: ManifestSignatureMetadata {
+                format: SIGNED_MANIFEST_FORMAT.to_string(),
+                algorithm: SIGNED_MANIFEST_SIGNATURE_ALG.to_string(),
+                key_id: "day14-key".to_string(),
+                signature_b64: String::new(),
+            },
+        };
+        let msg = canonical_signed_manifest_message(&manifest);
+        manifest.signature.signature_b64 = key.sign(msg.as_bytes());
+        let manifest_json = serde_json::to_string(&manifest).unwrap();
+
+        let imported = import_local_helper_package_with_key_in_root(
+            &tools_dir,
+            "bin:ffmpeg",
+            "op-day14-ff",
+            &raw_ff_exe.to_string_lossy(),
+            &manifest_json,
+            Some(&key.public_spki_b64),
+            &ModelDownloadConfig::default(),
+            None,
+            None,
+            None,
+        )
+        .expect("verified ffmpeg local import succeeds");
+        let managed_abs = imported.status.install_path.unwrap();
+
+        let mut stages = Vec::new();
+        let mut cb = |s: &str, p: u8| stages.push((s.to_string(), p));
+        let extracted = extract_audio_from_managed_ffmpeg(
+            Some(&tools_dir),
+            &mov_path,
+            &out_dir,
+            None,
+            Duration::from_secs(10),
+            Some(&mut cb),
+        )
+        .expect("MOV extraction via verified managed ffmpeg succeeds");
+
+        assert_eq!(extracted.ffmpeg_path, managed_abs);
+        assert_eq!(extracted.audio.audio_format_code, 1);
+        assert_eq!(extracted.audio.sample_rate_hz, 16000);
+        assert_eq!(extracted.audio.channels, 1);
+        assert_eq!(extracted.audio.bits_per_sample, 16);
+        assert_eq!(extracted.audio.data_bytes, 32000);
+        assert!(extracted.audio.duration_seconds >= 0.99);
+        assert_eq!(compute_file_sha256(&mov_path).unwrap(), mov_orig_sha);
+
+        // Wrong output format (48 kHz stereo) or 0-byte data WAV must be rejected cleanly
+        let wrong_fmt_exe = root.join("ffmpeg_48k.exe");
+        compile_mock_ffmpeg(
+            &root.join("ff_48k.rs"),
+            &wrong_fmt_exe,
+            r#"
+use std::io::Write;
+fn main() {
+    let out_path = std::env::args().last().unwrap();
+    let data_len: u32 = 1600;
+    let riff_size: u32 = 36 + data_len;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&48000u32.to_le_bytes());
+    wav.extend_from_slice(&192000u32.to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    std::fs::File::create(out_path).unwrap().write_all(&wav).unwrap();
+}
+"#,
+        );
+        let err_fmt = extract_audio_with_ffmpeg_binary(
+            &wrong_fmt_exe,
+            &mov_path,
+            &out_dir,
+            "test",
+            None,
+            Duration::from_secs(5),
+            Some(&mut cb),
+        )
+        .unwrap_err();
+        assert_eq!(err_fmt.kind, MediaSubtitleErrorKind::AudioInvalid);
+
+        let empty_wav = root.join("empty_data.wav");
+        fs::write(&empty_wav, build_valid_pcm_wav_bytes(16000, 1, 0)).unwrap();
+        assert_eq!(
+            inspect_extracted_audio(&empty_wav.to_string_lossy())
+                .unwrap_err()
+                .kind,
+            MediaSubtitleErrorKind::AudioInvalid
         );
 
         let _ = fs::remove_dir_all(&root);

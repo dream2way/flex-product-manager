@@ -12,10 +12,12 @@ use crate::python_environment::{
 };
 use crate::python_manager::run_bounded_command_with_timeout;
 use crate::remote_acquisition::{
-    self, acquire_with_signed_manifest_and_transport_in_root, parse_signed_manifest_json,
+    self, acquire_local_with_signed_manifest_in_root,
+    acquire_with_signed_manifest_and_transport_in_root, parse_signed_manifest_json,
     production_acquisition_policy_status, AcquisitionError, AcquisitionErrorKind,
     AcquisitionTransferRequest, AddonSubsystem, ProductionAcquisitionPolicyStatus,
-    SignedAddonArtifactManifest, SIGNED_MANIFEST_FORMAT, SIGNED_MANIFEST_SIGNATURE_ALG,
+    SignedAddonArtifactManifest, VerifiedAcquisitionResult, SIGNED_MANIFEST_FORMAT,
+    SIGNED_MANIFEST_SIGNATURE_ALG,
 };
 use crate::storage::{inspect_pe_file_readonly, is_windows_reserved_name};
 use serde::{Deserialize, Serialize};
@@ -936,8 +938,138 @@ pub(crate) fn install_helper_binary_with_transport_in_root<'a, 'p, 'l>(
     )
     .map_err(HelperOperationError::from_acquisition)?;
 
+    promote_and_verify_staged_helper(
+        &canon_root,
+        entry,
+        operation_id,
+        previous_version,
+        is_update,
+        acq,
+    )
+}
+
+/// Verifies and imports a local helper package (`.zip` archive or `.exe`) using a signed
+/// `FPM-MANIFEST-V1` manifest and explicit ECDSA P-256 trusted verification public key.
+#[allow(clippy::too_many_arguments)]
+pub fn import_local_helper_package_with_key_in_root<'a, 'p, 'l>(
+    tools_root: &Path,
+    helper_id: &str,
+    operation_id: &str,
+    local_package_path: &str,
+    manifest_json: &str,
+    trusted_public_key_b64: Option<&'a str>,
+    config: &'a ModelDownloadConfig,
+    cancel_flag: Option<&'a AtomicBool>,
+    progress_cb: Option<ModelProgressCb<'p>>,
+    log_cb: Option<ModelLogCb<'l>>,
+) -> Result<HelperProvisionResult, HelperOperationError> {
+    let entry = lookup_helper_binary(helper_id)
+        .map_err(|e| HelperOperationError::new("invalid_input", e, None))?;
+    let manifest: SignedAddonArtifactManifest = parse_signed_manifest_json(manifest_json)
+        .map_err(HelperOperationError::from_acquisition)?;
+
+    if manifest.subsystem != AddonSubsystem::HelperBinary || manifest.resource_id != entry.id {
+        return Err(HelperOperationError::new(
+            "invalid_manifest",
+            format!(
+                "Manifest target ({}/{}) does not match requested helper '{}'.",
+                manifest.subsystem.as_str(),
+                manifest.resource_id,
+                entry.id
+            ),
+            None,
+        ));
+    }
+
+    let canon_root = validate_managed_root_for(tools_root, true, "helper binary")
+        .map_err(|e| HelperOperationError::new("invalid_input", e, None))?;
+    let pre_scan = scan_helper_binaries_in_root(&canon_root, None)
+        .map_err(|e| HelperOperationError::new("internal_error", e, None))?;
+    let prev_status = pre_scan
+        .helpers
+        .into_iter()
+        .find(|h| h.helper_id == entry.id);
+    let previous_version = prev_status.as_ref().and_then(|s| s.installed_version.clone());
+    let is_update = prev_status.as_ref().is_some_and(|s| s.installed);
+
+    let acq_root = canon_root.join(HELPER_ACQ_STAGE_SUBDIR);
+    let acq_cfg = ModelDownloadConfig {
+        replace_existing_confirmed: true,
+        ..config.clone()
+    };
+
+    let acq = acquire_local_with_signed_manifest_in_root(
+        &acq_root,
+        local_package_path,
+        &manifest,
+        trusted_public_key_b64,
+        &acq_cfg,
+        cancel_flag,
+        progress_cb,
+        log_cb,
+    )
+    .map_err(HelperOperationError::from_acquisition)?;
+
+    promote_and_verify_staged_helper(
+        &canon_root,
+        entry,
+        operation_id,
+        previous_version,
+        is_update,
+        acq,
+    )
+}
+
+/// Fail-closed production entrypoint for importing a verified local helper `.zip` or `.exe`.
+/// Requires the compiled trusted ECDSA P-256 verification public key and a matching
+/// signed `FPM-MANIFEST-V1` manifest; refuses all unverified local binaries cleanly.
+pub fn import_local_helper_package_in_root(
+    tools_root: &Path,
+    helper_id: &str,
+    operation_id: &str,
+    local_package_path: &str,
+    manifest_json: &str,
+    cancel_flag: Option<&AtomicBool>,
+    progress_cb: Option<ModelProgressCb<'_>>,
+    log_cb: Option<ModelLogCb<'_>>,
+) -> Result<HelperProvisionResult, HelperOperationError> {
+    let trusted_pk = remote_acquisition::PRODUCTION_TRUSTED_MANIFEST_PUBLIC_KEY_B64
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if trusted_pk.is_none() {
+        return Err(HelperOperationError::new(
+            "download_unavailable",
+            "Trusted ECDSA P-256 verification public key is not configured; local helper packages cannot be cryptographically verified.",
+            Some(
+                "Provision the trusted ECDSA P-256 release verification key and a matching signed FPM-MANIFEST-V1 manifest before importing FFmpeg locally."
+                    .to_string(),
+            ),
+        ));
+    }
+    import_local_helper_package_with_key_in_root(
+        tools_root,
+        helper_id,
+        operation_id,
+        local_package_path,
+        manifest_json,
+        trusted_pk,
+        &ModelDownloadConfig::default(),
+        cancel_flag,
+        progress_cb,
+        log_cb,
+    )
+}
+
+fn promote_and_verify_staged_helper(
+    canon_root: &Path,
+    entry: &HelperBinaryCatalogEntry,
+    operation_id: &str,
+    previous_version: Option<String>,
+    is_update: bool,
+    acq: VerifiedAcquisitionResult,
+) -> Result<HelperProvisionResult, HelperOperationError> {
     let lock_key = format!("helper-live-{}", entry.slug);
-    let _lock = ManagedResourceLock::acquire_with_validated_id(&canon_root, &lock_key, "helper")
+    let _lock = ManagedResourceLock::acquire_with_validated_id(canon_root, &lock_key, "helper")
         .map_err(|e| HelperOperationError::new("lock_contended", e, None))?;
 
     let live_dir = canon_root.join(entry.slug);
@@ -1040,7 +1172,7 @@ pub(crate) fn install_helper_binary_with_transport_in_root<'a, 'p, 'l>(
         }
     }
 
-    let post_scan = scan_helper_binaries_in_root(&canon_root, None)
+    let post_scan = scan_helper_binaries_in_root(canon_root, None)
         .map_err(|e| HelperOperationError::new("internal_error", e, None))?;
     let status = post_scan
         .helpers
@@ -1558,11 +1690,12 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    fn build_signed_helper_manifest(
+    fn build_signed_helper_manifest_with_kind(
         key: &crate::crypto_p256::test_support::EphemeralP256TestKey,
         helper_id: &str,
         version: &str,
         url: &str,
+        payload_kind: crate::remote_acquisition::AcquisitionPayloadKind,
         payload: &[u8],
         rel_path: &str,
     ) -> String {
@@ -1573,7 +1706,7 @@ mod tests {
             resource_id: helper_id.to_string(),
             version: version.to_string(),
             download_url: url.to_string(),
-            payload_kind: crate::remote_acquisition::AcquisitionPayloadKind::DirectBinary,
+            payload_kind,
             expected_size_bytes: payload.len() as u64,
             expected_sha256: hex::encode(Sha256::digest(payload)),
             expected_relative_path: rel_path.to_string(),
@@ -1588,6 +1721,25 @@ mod tests {
         let mut signed = manifest;
         signed.signature.signature_b64 = key.sign(msg.as_bytes());
         serde_json::to_string(&signed).unwrap()
+    }
+
+    fn build_signed_helper_manifest(
+        key: &crate::crypto_p256::test_support::EphemeralP256TestKey,
+        helper_id: &str,
+        version: &str,
+        url: &str,
+        payload: &[u8],
+        rel_path: &str,
+    ) -> String {
+        build_signed_helper_manifest_with_kind(
+            key,
+            helper_id,
+            version,
+            url,
+            crate::remote_acquisition::AcquisitionPayloadKind::DirectBinary,
+            payload,
+            rel_path,
+        )
     }
 
     #[test]
@@ -2111,6 +2263,220 @@ fn main() {
         assert_eq!(rm.status.install_state, HelperBinaryInstallState::NotInstalled);
         assert!(!tools.join("ffmpeg").exists());
         assert_eq!(fs::read(&sibling_marker).unwrap(), b"keep-sibling");
+
+        let _ = remove_dir_no_follow(&root);
+    }
+
+    #[test]
+    fn day14_local_signed_ffmpeg_import_verifies_zip_signature_sha256_pe_rollback_and_fails_closed() {
+        use crate::remote_acquisition::AcquisitionPayloadKind;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let root = temp_dir("local_import");
+        let tools = root.join("tools");
+        let key = crate::crypto_p256::test_support::EphemeralP256TestKey::generate();
+        let wrong_key = crate::crypto_p256::test_support::EphemeralP256TestKey::generate();
+        let cfg = ModelDownloadConfig::default();
+
+        let v1_exe = root.join("ffmpeg_v1.exe");
+        let v2_exe = root.join("ffmpeg_v2.exe");
+        compile_synthetic_pe_exe(
+            &root.join("ff1.rs"),
+            &v1_exe,
+            r#"fn main() { println!("ffmpeg version 7.1.0-local-zip"); }"#,
+        );
+        compile_synthetic_pe_exe(
+            &root.join("ff2.rs"),
+            &v2_exe,
+            r#"fn main() { println!("ffmpeg version 7.2.0-local-direct"); }"#,
+        );
+        let v1_bytes = fs::read(&v1_exe).unwrap();
+        let v2_bytes = fs::read(&v2_exe).unwrap();
+
+        let zip_v1_path = root.join("ffmpeg-v1.zip");
+        {
+            let f = File::create(&zip_v1_path).unwrap();
+            let mut w = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            w.start_file("bin/ffmpeg.exe", opts).unwrap();
+            w.write_all(&v1_bytes).unwrap();
+            w.finish().unwrap();
+        }
+        let zip_v1_bytes = fs::read(&zip_v1_path).unwrap();
+
+        let manifest_zip_v1 = build_signed_helper_manifest_with_kind(
+            &key,
+            "bin:ffmpeg",
+            "7.1.0",
+            "https://cdn.example.invalid/ffmpeg/7.1.0/ffmpeg-win64.zip",
+            AcquisitionPayloadKind::ZipArchive,
+            &zip_v1_bytes,
+            "bin/ffmpeg.exe",
+        );
+
+        // 1. Production entrypoint MUST fail closed when trusted production public key is None
+        let prod_err = import_local_helper_package_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-prod",
+            &zip_v1_path.to_string_lossy(),
+            &manifest_zip_v1,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(prod_err.code, "download_unavailable");
+        assert!(!tools.exists());
+
+        // 2. Wrong verification key, tampered SHA-256, ZIP-slip, non-PE binary, traversal, and cancel fail safely
+        let wrong_sig_err = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-bad-sig",
+            &zip_v1_path.to_string_lossy(),
+            &manifest_zip_v1,
+            Some(&wrong_key.public_spki_b64),
+            &cfg,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(wrong_sig_err.code, "invalid_signature");
+
+        let tampered_zip = root.join("tampered.zip");
+        let mut tampered_bytes = zip_v1_bytes.clone();
+        let tail = tampered_bytes.len() - 1;
+        tampered_bytes[tail] ^= 0xFF;
+        fs::write(&tampered_zip, &tampered_bytes).unwrap();
+        let hash_err = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-bad-hash",
+            &tampered_zip.to_string_lossy(),
+            &manifest_zip_v1,
+            Some(&key.public_spki_b64),
+            &cfg,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(hash_err.code, "integrity_mismatch");
+
+        let bad_pe_exe = root.join("not_pe.exe");
+        let bad_pe_bytes = b"not-a-valid-pe-executable-payload".to_vec();
+        fs::write(&bad_pe_exe, &bad_pe_bytes).unwrap();
+        let bad_pe_manifest = build_signed_helper_manifest(
+            &key,
+            "bin:ffmpeg",
+            "7.1.0",
+            "https://cdn.example.invalid/ffmpeg/7.1.0/bad.exe",
+            &bad_pe_bytes,
+            "ffmpeg.exe",
+        );
+        let bad_pe_err = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-bad-pe",
+            &bad_pe_exe.to_string_lossy(),
+            &bad_pe_manifest,
+            Some(&key.public_spki_b64),
+            &cfg,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(bad_pe_err.code, "invalid_binary");
+
+        let trav_err = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-trav",
+            "C:\\Temp\\..\\evil.zip",
+            &manifest_zip_v1,
+            Some(&key.public_spki_b64),
+            &cfg,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(trav_err.code, "invalid_input");
+
+        let cancel_flag = AtomicBool::new(true);
+        let cancel_err = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-cancel",
+            &zip_v1_path.to_string_lossy(),
+            &manifest_zip_v1,
+            Some(&key.public_spki_b64),
+            &cfg,
+            Some(&cancel_flag),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(cancel_err.code, "operation_cancelled");
+        cancel_flag.store(false, Ordering::Relaxed);
+
+        // 3. Valid signed .zip FFmpeg import succeeds with InstalledVerified receipt and absolute install_path
+        let ok1 = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-v1",
+            &zip_v1_path.to_string_lossy(),
+            &manifest_zip_v1,
+            Some(&key.public_spki_b64),
+            &cfg,
+            None,
+            None,
+            None,
+        )
+        .expect("verified local zip import succeeds");
+        assert_eq!(ok1.action, "install");
+        assert_eq!(ok1.status.install_state, HelperBinaryInstallState::InstalledVerified);
+        assert_eq!(
+            ok1.status.receipt.as_ref().map(|r| r.sanitized_source_url.as_str()),
+            Some("local://verified-package")
+        );
+        assert_eq!(
+            ok1.status.receipt.as_ref().map(|r| r.manifest_signature_verified),
+            Some(true)
+        );
+        let abs_path = Path::new(ok1.status.install_path.as_deref().unwrap());
+        assert!(abs_path.is_file() && abs_path.is_absolute());
+
+        // 4. Verified direct .exe import updates v1 -> v2 cleanly and preserves rollback
+        let manifest_exe_v2 = build_signed_helper_manifest(
+            &key,
+            "bin:ffmpeg",
+            "7.2.0",
+            "https://cdn.example.invalid/ffmpeg/7.2.0/ffmpeg.exe",
+            &v2_bytes,
+            "ffmpeg.exe",
+        );
+        let ok2 = import_local_helper_package_with_key_in_root(
+            &tools,
+            "bin:ffmpeg",
+            "op-local-v2",
+            &v2_exe.to_string_lossy(),
+            &manifest_exe_v2,
+            Some(&key.public_spki_b64),
+            &cfg,
+            None,
+            None,
+            None,
+        )
+        .expect("verified local direct exe update succeeds");
+        assert_eq!(ok2.action, "update");
+        assert!(ok2.rollback_preserved);
+        assert_eq!(ok2.status.installed_version.as_deref(), Some("7.2.0"));
 
         let _ = remove_dir_no_follow(&root);
     }

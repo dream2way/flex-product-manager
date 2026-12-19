@@ -172,6 +172,7 @@ interface AddonsScreenProps {
   activeHelperOperations?: Record<string, string>;
   lastHelperOutcomes?: Record<string, HelperOutcomeRecord>;
   onInstallHelper?: (helperId: string) => Promise<void>;
+  onImportLocalHelper?: (helper: HelperBinaryDiscoveryStatus) => Promise<void>;
   onUpdateHelper?: (helperId: string) => Promise<void>;
   onRequestRollbackHelper?: (helper: HelperBinaryDiscoveryStatus) => void;
   onRequestRemoveHelper?: (helper: HelperBinaryDiscoveryStatus) => void;
@@ -298,6 +299,7 @@ export const AddonsScreen: React.FC<AddonsScreenProps> = ({
   activeHelperOperations,
   lastHelperOutcomes,
   onInstallHelper,
+  onImportLocalHelper,
   onUpdateHelper,
   onRequestRollbackHelper,
   onRequestRemoveHelper,
@@ -748,6 +750,7 @@ export const AddonsScreen: React.FC<AddonsScreenProps> = ({
             lastHelperOutcomes={lastHelperOutcomes}
             rowJobs={rowJobs}
             onInstallHelper={onInstallHelper}
+            onImportLocalHelper={onImportLocalHelper}
             onUpdateHelper={onUpdateHelper}
             onRequestRollbackHelper={onRequestRollbackHelper}
             onRequestRemoveHelper={onRequestRemoveHelper}

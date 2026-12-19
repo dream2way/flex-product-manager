@@ -264,8 +264,31 @@ test("AddonsScreen integrates MediaSubtitleWorkflowSection under models filter w
   assert.ok(!html.includes("class=\"sidebar\""));
 });
 
-test("media IPC wrappers reject invalid operation IDs fail-closed", async () => {
+test("media IPC wrappers enforce browser-preview gates, op-ID checks, and exact Tauri commands", async () => {
   recordedInvokes.length = 0;
   await assert.rejects(() => ipc.cancelMediaOperation("  "), /Invalid media operation ID/);
+  await assert.rejects(() => ipc.inspectVideoInputFile("   "), /desktop Tauri runtime/);
+  await assert.rejects(() => ipc.extractAudioFromVideo("   "), /desktop Tauri runtime/);
   assert.equal(recordedInvokes.length, 0);
+
+  globalThis.window = { __TAURI_INTERNALS__: {} };
+  try {
+    await ipc.inspectVideoInputFile("C:\\Users\\Admin\\Downloads\\IMG_5981.MOV");
+    await ipc.extractAudioFromVideo(
+      "C:\\Users\\Admin\\Downloads\\IMG_5981.MOV",
+      "C:\\Temp\\out",
+      "op-mov-1"
+    );
+    await ipc.cancelMediaOperation("op-mov-1");
+    assert.deepEqual(
+      recordedInvokes.map((r) => r.cmd),
+      [
+        "inspect_video_input_file",
+        "extract_audio_from_video_command",
+        "cancel_media_operation",
+      ]
+    );
+  } finally {
+    delete globalThis.window;
+  }
 });
