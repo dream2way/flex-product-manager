@@ -40,6 +40,6 @@
 | `actions/checkout` | `v4.2.2` | `11bd71901bbe5b1630ceea73d27597364c9af683` | Full 40-char commit SHA verified via `search_web` |
 | `actions/setup-node` | `v4.0.3` | `1e60f620b9541d16bece96c5465dc8ee9832be0b` | Full 40-char commit SHA verified via `search_web` |
 | `actions/upload-artifact` | `v4.3.1` | `5d5d22a31266ced268874388b861e4b58bb5c2f3` | Full 40-char commit SHA verified via `search_web` |
-| `dtolnay/rust-toolchain` | `@master` | `@master` *(SHA unpinned)* | Exact `master` commit SHA could not be retrieved cleanly offline / without `git ls-remote`; limitation documented inline instead of inventing a SHA. |
+| `dtolnay/rust-toolchain` | `master` (`refs/heads/master`) | `d915a31d3cb64096b97269d1c7dd6373c82e7d31` | Full 40-char commit SHA verified directly against `https://github.com/dtolnay/rust-toolchain.git` via `git ls-remote` (`4/4` actions pinned) |
 
 > Note on runner toolchains: If `actions/setup-node` on GitHub-hosted `windows-2022` reports Node `26.14.0` or `rustup` reports Rust `1.100.1` unavailable from official manifests at CI runtime, the runner failure log will record the exact runner limitation per Phase B policy.

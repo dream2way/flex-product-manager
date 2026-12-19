@@ -34,9 +34,8 @@ jobs:
           cache: "npm"
 
       - name: Setup Rust 1.100.1 (x86_64-pc-windows-msvc)
-        # Note: @master is used because dtolnay/rust-toolchain requires a master-branch ref;
-        # full commit SHA pinning awaits online `git ls-remote` verification.
-        uses: dtolnay/rust-toolchain@master
+        # Pinned to verified dtolnay/rust-toolchain master branch full commit SHA
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.100.1"
           targets: "x86_64-pc-windows-msvc"
