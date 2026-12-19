@@ -1,0 +1,29 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+bundle/
+src-tauri/target/
+
+# Environment variables, private keys & signing certificates
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.snk
+
+# Development API runtime state, signing private keys & local test licenses
+dev-server/.runtime/
+dev-server/data/
+
+# Runtime license, temporary test outputs & local cache artifacts
+leases/
+lease.json
+lease_clock.json
+logs/
+*.log
+*.tmp
+.cache/
+ci-reports/
+ci-artifacts/

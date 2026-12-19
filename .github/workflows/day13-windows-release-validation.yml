@@ -1,0 +1,268 @@
+name: Day 13 Windows Release Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  windows-validation:
+    name: Windows x64 Validation & Packaging
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        # Pinned to v4.2.2 full commit SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Setup Node.js 26.14.0
+        # Pinned to v4.0.3 full commit SHA
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        with:
+          node-version: "26.14.0"
+          cache: "npm"
+
+      - name: Setup Rust 1.100.1 (x86_64-pc-windows-msvc)
+        # Note: @master is used because dtolnay/rust-toolchain requires a master-branch ref;
+        # full commit SHA pinning awaits online `git ls-remote` verification.
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          targets: "x86_64-pc-windows-msvc"
+          components: "clippy, rustfmt"
+
+      - name: Prepare CI report and artifact staging directories
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "ci-reports", "ci-artifacts\reports", "ci-artifacts\binaries", "ci-artifacts\installers" | Out-Null
+
+      - name: Inspect Windows runner environment and packaging toolchain
+        id: runner_env
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsInfo = if (Test-Path $vswhere) { & $vswhere -latest -property displayName } else { "vswhere.exe not found" }
+          $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
+          $light = Get-Command light.exe -ErrorAction SilentlyContinue
+          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
+          $wv2Key = Get-ItemProperty -Path "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue
+
+          $lines = @(
+            "OS Caption: $($os.Caption)",
+            "OS Version: $($os.Version)",
+            "Architecture: $env:PROCESSOR_ARCHITECTURE",
+            "Visual Studio: $vsInfo",
+            "Node Version: $(node -v)",
+            "npm Version: $(npm.cmd -v)",
+            "Rustc Version: $(rustc -V)",
+            "Cargo Version: $(cargo -V)",
+            "candle.exe: $(if ($candle) { $candle.Source } else { 'NOT FOUND' })",
+            "light.exe: $(if ($light) { $light.Source } else { 'NOT FOUND' })",
+            "makensis.exe: $(if ($makensis) { $makensis.Source } else { 'NOT FOUND' })",
+            "signtool.exe: $(if ($signtool) { $signtool.Source } else { 'NOT FOUND' })",
+            "WebView2 Runtime Version: $(if ($wv2Key.pv) { $wv2Key.pv } else { 'NOT FOUND' })"
+          )
+          $lines | Out-File -FilePath "ci-reports/runner-environment.txt" -Encoding utf8
+          Get-Content "ci-reports/runner-environment.txt"
+
+      - name: Install npm dependencies deterministically
+        id: npm_ci
+        shell: pwsh
+        run: |
+          npm.cmd ci
+          $tauriVer = npx.cmd tauri --version
+          "Tauri CLI Version: $tauriVer" | Out-File -FilePath "ci-reports/runner-environment.txt" -Append -Encoding utf8
+          Write-Host "Tauri CLI: $tauriVer"
+
+      - name: TypeScript typecheck
+        id: tsc_check
+        shell: pwsh
+        run: |
+          npx.cmd tsc --noEmit 2>&1 | Tee-Object -FilePath "ci-reports/tsc.log"
+          exit $LASTEXITCODE
+
+      - name: Vite production build
+        id: vite_build
+        if: always() && steps.npm_ci.outcome == 'success'
+        shell: pwsh
+        run: |
+          npm.cmd run build 2>&1 | Tee-Object -FilePath "ci-reports/vite-build.log"
+          exit $LASTEXITCODE
+
+      - name: Node UI & integration test suite
+        id: node_tests
+        if: always() && steps.npm_ci.outcome == 'success'
+        shell: pwsh
+        run: |
+          node --test .\tests\*.test.mjs 2>&1 | Tee-Object -FilePath "ci-reports/node-tests.log"
+          exit $LASTEXITCODE
+
+      - name: Cargo check
+        id: cargo_check
+        if: always()
+        shell: pwsh
+        run: |
+          cargo check --manifest-path .\src-tauri\Cargo.toml 2>&1 | Tee-Object -FilePath "ci-reports/cargo-check.log"
+          exit $LASTEXITCODE
+
+      - name: Cargo clippy
+        id: cargo_clippy
+        if: always()
+        shell: pwsh
+        run: |
+          cargo clippy --manifest-path .\src-tauri\Cargo.toml --all-targets 2>&1 | Tee-Object -FilePath "ci-reports/cargo-clippy.log"
+          exit $LASTEXITCODE
+
+      - name: Cargo fmt check (non-blocking baseline debt check)
+        id: cargo_fmt
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo fmt --manifest-path .\src-tauri\Cargo.toml -- --check 2>&1 | Tee-Object -FilePath "ci-reports/cargo-fmt.log"
+          exit $LASTEXITCODE
+
+      - name: Cargo unit tests
+        id: cargo_tests
+        if: always()
+        shell: pwsh
+        run: |
+          cargo test --manifest-path .\src-tauri\Cargo.toml -- --test-threads=1 2>&1 | Tee-Object -FilePath "ci-reports/cargo-tests.log"
+          exit $LASTEXITCODE
+
+      - name: Dependency audit (npm & RustSec)
+        id: dep_audit
+        if: always() && steps.npm_ci.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          npm.cmd audit --json | Out-File -FilePath "ci-reports/npm-audit.json" -Encoding utf8
+          $npmAuditExit = $LASTEXITCODE
+          "npm audit exit code: $npmAuditExit" | Out-File -FilePath "ci-reports/dependency-audit-status.txt" -Encoding utf8
+
+          if (-not (Get-Command cargo-audit -ErrorAction SilentlyContinue)) {
+            cargo install cargo-audit --locked 2>&1 | Tee-Object -FilePath "ci-reports/cargo-audit-install.log"
+          }
+          if (Get-Command cargo-audit -ErrorAction SilentlyContinue) {
+            cargo audit --file .\src-tauri\Cargo.lock --json | Out-File -FilePath "ci-reports/cargo-audit.json" -Encoding utf8
+            "cargo audit exit code: $LASTEXITCODE" | Out-File -FilePath "ci-reports/dependency-audit-status.txt" -Append -Encoding utf8
+          } else {
+            "cargo-audit unavailable" | Out-File -FilePath "ci-reports/dependency-audit-status.txt" -Append -Encoding utf8
+          }
+
+      - name: Tauri standalone build (--no-bundle)
+        id: tauri_nobundle
+        if: always() && steps.vite_build.outcome == 'success'
+        shell: pwsh
+        run: |
+          npx.cmd tauri build --no-bundle 2>&1 | Tee-Object -FilePath "ci-reports/tauri-nobundle.log"
+          exit $LASTEXITCODE
+
+      - name: Tauri Windows installer build (MSI & NSIS)
+        id: tauri_bundle
+        if: always() && steps.vite_build.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
+          $light = Get-Command light.exe -ErrorAction SilentlyContinue
+          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+
+          $targets = @()
+          if ($candle -and $light) { $targets += "msi" }
+          if ($makensis) { $targets += "nsis" }
+
+          if ($targets.Count -eq 0) {
+            "INSTALLER BUILD BLOCKED: neither WiX (candle/light) nor NSIS (makensis) is installed on PATH." | Tee-Object -FilePath "ci-reports/tauri-bundle.log"
+            exit 1
+          }
+
+          $targetArg = $targets -join ","
+          "Building verified targets: $targetArg" | Tee-Object -FilePath "ci-reports/tauri-bundle.log"
+          npx.cmd tauri build --bundles $targetArg 2>&1 | Tee-Object -FilePath "ci-reports/tauri-bundle.log" -Append
+          exit $LASTEXITCODE
+
+      - name: Generate artifact hashes and stage safe outputs
+        id: stage_artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          $manifest = @()
+
+          $exePath = "src-tauri\target\release\flex-product-manager.exe"
+          if (Test-Path $exePath) {
+            Copy-Item -Path $exePath -Destination "ci-artifacts\binaries\flex-product-manager.exe" -Force
+            $item = Get-Item $exePath
+            $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash
+            $sig = (Get-AuthenticodeSignature $exePath).Status.ToString()
+            $manifest += [PSCustomObject]@{
+              type = "standalone-exe"
+              name = $item.Name
+              sizeBytes = $item.Length
+              sha256 = $hash
+              authenticodeStatus = $sig
+            }
+          }
+
+          $bundleRoot = "src-tauri\target\release\bundle"
+          if (Test-Path $bundleRoot) {
+            Get-ChildItem -Path $bundleRoot -Recurse -File | Where-Object { $_.Extension -in @(".msi", ".exe") } | ForEach-Object {
+              Copy-Item -Path $_.FullName -Destination "ci-artifacts\installers\$($_.Name)" -Force
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+              $sig = (Get-AuthenticodeSignature $_.FullName).Status.ToString()
+              $manifest += [PSCustomObject]@{
+                type = "installer"
+                name = $_.Name
+                sizeBytes = $_.Length
+                sha256 = $hash
+                authenticodeStatus = $sig
+              }
+            }
+          }
+
+          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath "ci-reports/artifact-manifest.json" -Encoding utf8
+          Copy-Item -Path "ci-reports\*" -Destination "ci-artifacts\reports\" -Recurse -Force
+          Get-Content "ci-reports/artifact-manifest.json"
+
+      - name: Upload CI reports and unsigned artifacts
+        if: always()
+        # Pinned to v4.3.1 full commit SHA
+        uses: actions/upload-artifact@5d5d22a31266ced268874388b861e4b58bb5c2f3
+        with:
+          name: flex-product-manager-day13-windows-x64
+          path: ci-artifacts/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Enforce mandatory validation gates
+        if: always()
+        shell: pwsh
+        run: |
+          $failures = @()
+          if ("${{ steps.npm_ci.outcome }}" -ne "success") { $failures += "npm ci" }
+          if ("${{ steps.tsc_check.outcome }}" -ne "success") { $failures += "tsc" }
+          if ("${{ steps.vite_build.outcome }}" -ne "success") { $failures += "vite build" }
+          if ("${{ steps.node_tests.outcome }}" -ne "success") { $failures += "node tests" }
+          if ("${{ steps.cargo_check.outcome }}" -ne "success") { $failures += "cargo check" }
+          if ("${{ steps.cargo_clippy.outcome }}" -ne "success") { $failures += "cargo clippy" }
+          if ("${{ steps.cargo_tests.outcome }}" -ne "success") { $failures += "cargo tests" }
+          if ("${{ steps.tauri_nobundle.outcome }}" -ne "success") { $failures += "tauri build --no-bundle" }
+
+          if ($failures.Count -gt 0) {
+            Write-Error ("Mandatory CI gates failed: " + ($failures -join ", "))
+            exit 1
+          }
+          Write-Host "All mandatory CI validation gates passed."

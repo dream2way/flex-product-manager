@@ -1,0 +1,15 @@
+{
+  "recorded_at": "2026-12-19T11:53:10+05:30",
+  "binary_sha256": "A135434E7C218E69E56EF5DFA87FC577000ABEBF93F60B5603C7632AA8385568",
+  "automated_checks": [
+    { "command": "npx.cmd tsc --noEmit", "exit_code": 0, "result": "PASS" },
+    { "command": "npm.cmd run build", "exit_code": 0, "result": "PASS" },
+    { "command": "node --test .\\tests\\*.test.mjs", "exit_code": 0, "passed": 70, "failed": 0, "result": "PASS" },
+    { "command": "cargo check --manifest-path .\\src-tauri\\Cargo.toml", "exit_code": 0, "result": "PASS" },
+    { "command": "cargo clippy --manifest-path .\\src-tauri\\Cargo.toml --all-targets", "exit_code": 0, "result": "PASS (17 lib / 21 lib-test pre-existing warnings)" },
+    { "command": "cargo test --manifest-path .\\src-tauri\\Cargo.toml -- --test-threads=1", "exit_code": 1, "passed": 163, "failed": 12, "result": "12 pre-existing host sandbox failures (11 mklink /J + 1 %LOCALAPPDATA% read-only)" },
+    { "command": "npx.cmd tauri build --no-bundle", "exit_code": 0, "result": "PASS" }
+  ],
+  "vm_e2e_status": "WINDOWS E2E EXECUTION BLOCKED — DISPOSABLE VM UNAVAILABLE",
+  "vm_summary_counts": { "passed": 0, "failed": 0, "blocked": 0, "not_run": 13 }
+}

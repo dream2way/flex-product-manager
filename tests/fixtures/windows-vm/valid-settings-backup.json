@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "exported_at_unix": 1734500000,
+  "app_version": "0.1.0",
+  "settings": {
+    "cep_debug_mode": false,
+    "stt_models_dir": "C:\\VMTestArtifacts\\models_scratch",
+    "active_python_path": null,
+    "confirmed_permissions": {
+      "flex-wheel": true
+    },
+    "show_all_whisper": false,
+    "last_page": "settings",
+    "technical_drawer_open": true,
+    "catalog_server_url": null,
+    "trusted_public_key_b64": null
+  },
+  "catalog": []
+}

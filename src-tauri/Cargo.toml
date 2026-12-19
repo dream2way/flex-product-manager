@@ -1,0 +1,23 @@
+[package]
+name = "flex-product-manager"
+version = "0.1.0"
+description = "Independent desktop product, plugin, and local AI model manager"
+authors = ["Independent Clean-Room Implementation"]
+edition = "2021"
+
+[lib]
+name = "flex_product_manager_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+winreg = "0.56"
+quick-xml = "0.37"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }

@@ -1,0 +1,7 @@
+# Synthetic Dummy Patterns for Redaction Verification (Non-Production / Test-Only)
+# Zero real credentials, API keys, or production tokens exist in this file.
+[11:00:00] [INFO] Diagnostic sample line 1 (safe normal entry)
+[11:00:01] [WARN] Simulated header check: Authorization: Bearer DUMMY_TEST_BEARER_TOKEN_00000000
+[11:00:02] [WARN] Simulated license string: license_key=FLEX-TEST-0000-1111-2222
+[11:00:03] [WARN] Simulated HF assignment: HF_TOKEN=hf_DummyTestPatternOnly0000000000
+[11:00:04] [INFO] Simulated password assignment: password=DummyTestPasswordNotReal

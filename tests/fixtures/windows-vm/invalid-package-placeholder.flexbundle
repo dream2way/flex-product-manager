@@ -1,0 +1,2 @@
+FXB2_SYNTHETIC_UNSUPPORTED_TEST_FIXTURE
+This is a non-executable synthetic placeholder file used only to verify that .flexbundle (FXB2) files are cleanly rejected on Home and Fix/Panels pickers (VM-E2E-10).

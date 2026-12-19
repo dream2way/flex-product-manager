@@ -1,0 +1,19 @@
+﻿{
+  "path": "C:\\Users\\Admin\\Downloads\\flex-product-manager\\src-tauri\\target\\release\\flex-product-manager.exe",
+  "size_bytes": 17110528,
+  "last_write_time": "2026-12-19T13:04:39.0388122+05:30",
+  "sha256": "1C1CA76B87F3FD88756AC1080286AA0E6C6012096C61D32245B5D6AF6ACBF7F7",
+  "previous_day12_sha256": "4CE58FCD9E64EA7A3CC2823D7B023B88DECCE664B80778B323E241CC3DF15A5D",
+  "previous_day11_sha256": "C90617AEC13413E96F459934972221407C34D08F1FBC5C2B16F2BB724744870A",
+  "previous_day10_sha256": "439021ED76B79025232AB4073C18F8EA9E8B062567B8F79EEE989D01570529D5",
+  "previous_day9_sha256": "6121F30936FC57248EE9597489BB5B6C98A057E10C4A6CE592EFFB3F62D10993",
+  "previous_day8_sha256": "A135434E7C218E69E56EF5DFA87FC577000ABEBF93F60B5603C7632AA8385568",
+  "file_version": "0.1.0",
+  "product_version": "0.1.0",
+  "authenticode_status": "NotSigned",
+  "bundle_active": true,
+  "bundle_targets_configured": ["msi", "nsis"],
+  "installer_artifacts_generated": false,
+  "installer_blocker": "WiX 3.14 and NSIS 3.13 absent locally offline; GitHub Actions Windows CI workflow prepared (NOT RUN)",
+  "ci_workflow": ".github/workflows/day13-windows-release-validation.yml"
+}

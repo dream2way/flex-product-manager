@@ -1,0 +1,48 @@
+{
+  "generated_at": "2026-12-19T11:50:00+05:30",
+  "classification": "Synthetic clean-room non-production fixtures",
+  "fixtures": [
+    {
+      "name": "synthetic-cep-panel-v1.0.0.zip",
+      "bytes": 1094,
+      "sha256": "AF87EFCC7714776F4AD591757B57921BBBCA027D3CE4D9711A016D555E3145EA",
+      "consuming_tests": ["VM-E2E-03", "VM-E2E-04", "VM-E2E-10"]
+    },
+    {
+      "name": "synthetic-cep-panel-v2.0.0.zip",
+      "bytes": 1097,
+      "sha256": "33FCAEFC69F21346A149E0ECFB2ED3290B0C629935EC952BFA13032A919E6D58",
+      "consuming_tests": ["VM-E2E-03", "VM-E2E-04"]
+    },
+    {
+      "name": "invalid-package-placeholder.flexbundle",
+      "bytes": 207,
+      "sha256": "0C7EB904F9C45CE0267F52663972F2FD2A956B01E174BC2BB6ED1C76E3C4A491",
+      "consuming_tests": ["VM-E2E-10"]
+    },
+    {
+      "name": "malformed-archive.zip",
+      "bytes": 60,
+      "sha256": "59D055833BD90B866EAC857D7F6037F97592E6F62F05AB4DFA5A17B9ECBADE4C",
+      "consuming_tests": ["VM-E2E-10", "VM-E2E-13"]
+    },
+    {
+      "name": "valid-settings-backup.json",
+      "bytes": 471,
+      "sha256": "C83A396DA4E27EF1529C62DA574C14365144CE7BCCADFD4D4B8E251EB963F470",
+      "consuming_tests": ["VM-E2E-08", "VM-E2E-10"]
+    },
+    {
+      "name": "corrupt-settings-backup.json",
+      "bytes": 167,
+      "sha256": "72E281A9388F3209A853AA1F30378366BC413721B7EF96ADC0636FC70C2F0AA0",
+      "consuming_tests": ["VM-E2E-13"]
+    },
+    {
+      "name": "dummy-log-redaction-sample.txt",
+      "bytes": 569,
+      "sha256": "0AF6BDC4FEAD9F087EC8D8153345036388A9D5B38EB7769095A91BCAC9CBB460",
+      "consuming_tests": ["VM-E2E-12", "VM-E2E-13"]
+    }
+  ]
+}

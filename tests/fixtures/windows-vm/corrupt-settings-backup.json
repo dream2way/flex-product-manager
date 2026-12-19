@@ -1,0 +1,5 @@
+{
+  "schema_version": 999,
+  "corrupt_fixture_notice": "Synthetic invalid schema backup fixture for VM-E2E-13 failure recovery test.",
+  "settings": "not-an-object"
+}
