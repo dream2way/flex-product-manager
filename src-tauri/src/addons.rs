@@ -166,7 +166,9 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn validate_entry_safety<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Result<PathBuf, String> {
-    let raw_name = entry.name();
+    let raw_name = entry
+        .name()
+        .map_err(|e| format!("Invalid archive entry name: {}", e))?;
     if raw_name.contains("..") || raw_name.contains('\0') {
         return Err(format!(
             "Unsafe path traversal entry rejected: '{}'",
@@ -393,7 +395,20 @@ pub(crate) fn validate_open_zip_file(
             }
         };
 
-        let raw_name = entry.name().to_string();
+        let raw_name = match entry.name() {
+            Ok(name) => name.to_string(),
+            Err(err) => {
+                return PackageValidationResult {
+                    valid: false,
+                    zip_path: path_str.to_string(),
+                    sha256,
+                    manifest: None,
+                    entry_count,
+                    total_uncompressed_bytes: total_uncompressed,
+                    error: Some(format!("Invalid archive entry name #{}: {}", idx, err)),
+                };
+            }
+        };
         let rel = match validate_entry_safety(&entry) {
             Ok(r) => r,
             Err(err) => {
@@ -707,7 +722,10 @@ pub fn install_local_zip_package_with_progress(
             let mut entry = archive
                 .by_index(idx)
                 .map_err(|e| format!("Archive read failure at #{}: {}", idx, e))?;
-            let raw_name = entry.name().to_string();
+            let raw_name = entry
+                .name()
+                .map_err(|e| format!("Invalid archive entry name #{}: {}", idx, e))?
+                .to_string();
             let rel = validate_entry_safety(&entry)?;
             let out_path = staging.join(&rel);
 

@@ -23,15 +23,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        # Pinned to v4.2.2 full commit SHA
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        # Pinned to verified v7.0.1 full commit SHA (node24)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Setup Node.js 26.14.0
-        # Pinned to v4.0.3 full commit SHA
-        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        # Pinned to verified v7.2.0 full commit SHA (node24 + modern Cache Service v2)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "26.14.0"
           cache: "npm"
+          cache-dependency-path: "package-lock.json"
 
       - name: Setup Rust 1.100.1 (x86_64-pc-windows-msvc)
         # Pinned to verified dtolnay/rust-toolchain master branch full commit SHA
@@ -157,9 +158,14 @@ jobs:
           }
           if (Get-Command cargo-audit -ErrorAction SilentlyContinue) {
             cargo audit --file .\src-tauri\Cargo.lock --json | Out-File -FilePath "ci-reports/cargo-audit.json" -Encoding utf8
-            "cargo audit exit code: $LASTEXITCODE" | Out-File -FilePath "ci-reports/dependency-audit-status.txt" -Append -Encoding utf8
+            $cargoAuditExit = $LASTEXITCODE
+            "cargo audit exit code: $cargoAuditExit" | Out-File -FilePath "ci-reports/dependency-audit-status.txt" -Append -Encoding utf8
+            if ($npmAuditExit -ne 0 -or $cargoAuditExit -ne 0) {
+              exit 1
+            }
           } else {
             "cargo-audit unavailable" | Out-File -FilePath "ci-reports/dependency-audit-status.txt" -Append -Encoding utf8
+            exit 1
           }
 
       - name: Tauri standalone build (--no-bundle)
@@ -238,8 +244,8 @@ jobs:
 
       - name: Upload CI reports and unsigned artifacts
         if: always()
-        # Pinned to v4.3.1 full commit SHA
-        uses: actions/upload-artifact@5d5d22a31266ced268874388b861e4b58bb5c2f3
+        # Pinned to verified v7.0.2 full commit SHA (node24)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: flex-product-manager-day13-windows-x64
           path: ci-artifacts/

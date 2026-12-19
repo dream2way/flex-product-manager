@@ -1140,7 +1140,15 @@ fn stage_zip_archive_payload(
             )
         })?;
 
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|e| {
+                AcquisitionError::new(
+                    AcquisitionErrorKind::InvalidArchive,
+                    format!("Invalid ZIP entry name at #{}: {}", idx, e),
+                )
+            })?
+            .to_string();
         let rel = validate_entry_safety(&entry).map_err(|e| {
             AcquisitionError::new(AcquisitionErrorKind::InvalidArchive, e)
         })?;

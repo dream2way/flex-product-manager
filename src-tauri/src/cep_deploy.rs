@@ -598,7 +598,10 @@ pub fn deploy_cep_package_to_root(
             let mut entry = archive
                 .by_index(idx)
                 .map_err(|e| format!("Archive read failure #{}: {}", idx, e))?;
-            let raw_name = entry.name().to_string();
+            let raw_name = entry
+                .name()
+                .map_err(|e| format!("Invalid archive entry name #{}: {}", idx, e))?
+                .to_string();
             let rel = addons::validate_entry_safety(&entry)?;
             let out_path = staging.join(&rel);
             if entry.is_dir() {

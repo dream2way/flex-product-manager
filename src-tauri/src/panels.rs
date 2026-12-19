@@ -183,13 +183,13 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_name = e.name().as_ref().to_string();
                 match tag_name.as_str() {
                     "ExtensionManifest" => {
                         for attr in e.attributes().flatten() {
-                            let key = String::from_utf8_lossy(attr.key.as_ref());
-                            let val = attr.unescape_value().unwrap_or_default().to_string();
-                            match key.as_ref() {
+                            let key = attr.key.as_ref();
+                            let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap_or_default().to_string();
+                            match key {
                                 "ExtensionBundleId" => out.bundle_id = Some(val),
                                 "ExtensionBundleName" => out.bundle_name = Some(val),
                                 "ExtensionBundleVersion" => out.version = Some(val),
@@ -200,9 +200,8 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
                     "HostList" => inside_host_list = true,
                     "Host" if inside_host_list => {
                         for attr in e.attributes().flatten() {
-                            let key = String::from_utf8_lossy(attr.key.as_ref());
-                            if key == "Name" {
-                                let code = attr.unescape_value().unwrap_or_default().to_string();
+                            if attr.key.as_ref() == "Name" {
+                                let code = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap_or_default().to_string();
                                 let mapped = map_adobe_host_code(&code);
                                 if !out.hosts.contains(&mapped) {
                                     out.hosts.push(mapped);
@@ -215,12 +214,11 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
                         let mut name = String::new();
                         let mut ver = String::new();
                         for attr in e.attributes().flatten() {
-                            let key = String::from_utf8_lossy(attr.key.as_ref());
-                            let val = attr.unescape_value().unwrap_or_default().to_string();
-                            if key == "Name" {
-                                name = val;
-                            } else if key == "Version" {
-                                ver = val;
+                            let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap_or_default().to_string();
+                            match attr.key.as_ref() {
+                                "Name" => name = val,
+                                "Version" => ver = val,
+                                _ => {}
                             }
                         }
                         if name.eq_ignore_ascii_case("CSXS") && !ver.is_empty() && out.csxs_required_runtime.is_none() {
@@ -232,13 +230,12 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
                 }
             }
             Ok(Event::Empty(e)) => {
-                let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let tag_name = e.name().as_ref().to_string();
                 match tag_name.as_str() {
                     "ExtensionManifest" => {
                         for attr in e.attributes().flatten() {
-                            let key = String::from_utf8_lossy(attr.key.as_ref());
-                            let val = attr.unescape_value().unwrap_or_default().to_string();
-                            match key.as_ref() {
+                            let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap_or_default().to_string();
+                            match attr.key.as_ref() {
                                 "ExtensionBundleId" => out.bundle_id = Some(val),
                                 "ExtensionBundleName" => out.bundle_name = Some(val),
                                 "ExtensionBundleVersion" => out.version = Some(val),
@@ -248,9 +245,8 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
                     }
                     "Host" if inside_host_list => {
                         for attr in e.attributes().flatten() {
-                            let key = String::from_utf8_lossy(attr.key.as_ref());
-                            if key == "Name" {
-                                let code = attr.unescape_value().unwrap_or_default().to_string();
+                            if attr.key.as_ref() == "Name" {
+                                let code = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap_or_default().to_string();
                                 let mapped = map_adobe_host_code(&code);
                                 if !out.hosts.contains(&mapped) {
                                     out.hosts.push(mapped);
@@ -262,12 +258,11 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
                         let mut name = String::new();
                         let mut ver = String::new();
                         for attr in e.attributes().flatten() {
-                            let key = String::from_utf8_lossy(attr.key.as_ref());
-                            let val = attr.unescape_value().unwrap_or_default().to_string();
-                            if key == "Name" {
-                                name = val;
-                            } else if key == "Version" {
-                                ver = val;
+                            let val = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0).unwrap_or_default().to_string();
+                            match attr.key.as_ref() {
+                                "Name" => name = val,
+                                "Version" => ver = val,
+                                _ => {}
                             }
                         }
                         if name.eq_ignore_ascii_case("CSXS") && !ver.is_empty() && out.csxs_required_runtime.is_none() {
@@ -278,17 +273,15 @@ pub fn parse_csxs_manifest(xml: &str) -> Result<ParsedManifest, String> {
                 }
             }
             Ok(Event::Text(t)) if inside_main_path => {
-                if let Ok(txt) = std::str::from_utf8(t.as_ref()) {
-                    let clean = txt.trim();
-                    if !clean.is_empty() && out.main_path.is_none() {
-                        out.main_path = Some(clean.to_string());
-                    }
+                let clean = t.as_ref().trim();
+                if !clean.is_empty() && out.main_path.is_none() {
+                    out.main_path = Some(clean.to_string());
                 }
             }
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"HostList" => inside_host_list = false,
-                b"RequiredRuntimeList" => inside_required_runtime_list = false,
-                b"MainPath" => inside_main_path = false,
+                "HostList" => inside_host_list = false,
+                "RequiredRuntimeList" => inside_required_runtime_list = false,
+                "MainPath" => inside_main_path = false,
                 _ => {}
             },
             Ok(Event::Eof) => break,

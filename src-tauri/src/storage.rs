@@ -195,6 +195,16 @@ pub fn validate_windows_local_path(raw_path: &str) -> Result<PathBuf, String> {
         return Err("Path must include a root directory separator (e.g. C:\\...).".to_string());
     }
 
+    // Rust Path::components() normalizes away internal '.' segments (e.g. C:\Temp\.\sub),
+    // so reject literal '.' and '..' path segments before relying on component iteration.
+    let remainder = trimmed.get(3..).unwrap_or("");
+    if remainder
+        .split(['\\', '/'])
+        .any(|seg| seg == "." || seg == "..")
+    {
+        return Err("Path traversal segments ('.' or '..') are not allowed.".to_string());
+    }
+
     for comp in comps {
         match comp {
             Component::ParentDir | Component::CurDir => {
@@ -1111,6 +1121,9 @@ mod tests {
             "\\\\?\\C:\\Temp",
             "C:\\Temp\\..\\Windows",
             "C:\\Temp\\.\\sub",
+            "C:/Temp/./sub",
+            "C:\\Temp\\.",
+            "C:\\Temp\\..",
             "C:\\Temp\\file:stream",
             "C:\\Temp\\CON",
             "C:\\Temp\\NUL\\sub",
@@ -1123,6 +1136,11 @@ mod tests {
             assert!(
                 !validate_directory_path(bad).valid,
                 "expected validate_directory_path to reject '{}'",
+                bad
+            );
+            assert!(
+                validate_windows_local_path(bad).is_err(),
+                "expected validate_windows_local_path to reject '{}'",
                 bad
             );
         }
