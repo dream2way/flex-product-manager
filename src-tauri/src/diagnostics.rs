@@ -398,7 +398,13 @@ pub fn analyze_cep_state_detailed(
         let enabled_versions: Vec<String> = csxs_keys
             .iter()
             .filter(|k| k.enabled)
-            .map(|k| format!("CSXS.{}", k.version))
+            .map(|k| {
+                if k.version.starts_with("CSXS.") {
+                    k.version.clone()
+                } else {
+                    format!("CSXS.{}", k.version)
+                }
+            })
             .collect();
         checks.push(DiagnosticItem {
             id: "cep_debug_registry".to_string(),
@@ -2596,6 +2602,30 @@ mod tests {
             j_checks.iter().find(|c| c.id == "cep_reparse_points").unwrap().kind,
             "issue"
         );
+
+        // Live Windows CSXS registry entries already carry "CSXS." prefix and must not double-prefix
+        let csxs_prefixed = vec![
+            CsxsDebugEntry {
+                version: "CSXS.9".to_string(),
+                registry_path: "HKCU\\Software\\Adobe\\CSXS.9".to_string(),
+                value: Some("1".to_string()),
+                enabled: true,
+            },
+            CsxsDebugEntry {
+                version: "CSXS.14".to_string(),
+                registry_path: "HKCU\\Software\\Adobe\\CSXS.14".to_string(),
+                value: Some("1".to_string()),
+                enabled: true,
+            },
+        ];
+        let prefixed_checks = analyze_cep_state_detailed(&[], &[], &[], &csxs_prefixed, true);
+        let debug_chk = prefixed_checks
+            .iter()
+            .find(|c| c.id == "cep_debug_registry")
+            .unwrap();
+        assert_eq!(debug_chk.kind, "ok");
+        assert!(debug_chk.detail.contains("CSXS.9, CSXS.14"));
+        assert!(!debug_chk.detail.contains("CSXS.CSXS."));
     }
 
     #[test]

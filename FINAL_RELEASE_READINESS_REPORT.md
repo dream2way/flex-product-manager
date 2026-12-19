@@ -1,31 +1,35 @@
 # Final Release Readiness Report — Flex Product Manager (`v0.1.0`)
 
-**Project:** `C:\Users\Admin\Downloads\flex-product-manager`
-**Audit Date:** 2026-12-19 (Day 14 Post-CI Investigation & Remediation)
-**Final Standalone Executable:** `src-tauri\target\release\flex-product-manager.exe`
-**Day 14 Local Size / SHA-256:** `17,375,232` bytes / `5711651DD6A68B2E7AB727EE11D6D83785E3421436FF354458A96D87CEEDDA49` (`NotSigned`)
-**Previous CI Run `50461062538` Artifacts (`NotSigned`):** `Flex Product Manager_0.1.0_x64_en-US.msi` (`5,996,544` bytes, `289C2B77...`) & `Flex Product Manager_0.1.0_x64-setup.exe` (`4,370,959` bytes, `C5E4F032...`) built cleanly on `windows-2022` (`ZIP SHA-256: 95ae99db...`)
+- **Project:** `C:\Users\Admin\Downloads\flex-product-manager`
+- **Audit Date:** 2026-12-19 (Day 16 — Windows Installer Runtime Validation & Security Audit)
+- **Baseline Commit:** `61dc486` (`main`, `[origin/main]`)
+- **Final Standalone Executable:** `src-tauri\target\release\flex-product-manager.exe` (`17,375,232` bytes / `5711651DD6A68B2E7AB727EE11D6D83785E3421436FF354458A96D87CEEDDA49`, `NotSigned`)
+- **GitHub Actions Run `50474061372` (`61dc486`):** Concluded **`success`** — artifact `17304663197` (`16,442,385` bytes, `sha256:87435dee67ef9d60c503ded933e20d0df8d3e6d897ad7a650d3a5223cbc77762`); unextracted locally (`HTTP 401 Unauthorized`).
+- **Cached Run `50461062538` Artifacts (`NotSigned`):** `Flex Product Manager_0.1.0_x64_en-US.msi` (`5,996,544` bytes, `289C2B77...`) & `Flex Product Manager_0.1.0_x64-setup.exe` (`4,370,959` bytes, `C5E4F032...`) (`ZIP SHA-256: 95ae99db...`).
 
 ---
 
 ## Final Release Classification
 
-# **`READY FOR LOCAL TESTING ONLY`**
-
-*(NOT eligible for `READY FOR CONTROLLED BETA` or `READY FOR PRODUCTION`. Even after a green GitHub Actions rerun, Authenticode signing, VM E2E, installer runtime tests, and external production keys/manifests remain mandatory gates.)*
+# **`READY FOR LOCAL TESTING`**
+*(Windows Installer Runtime Validation, Controlled Beta & Production Release: **`BLOCKED`**)*
 
 ---
 
 ## Evidence Breakdown
 
-- **Day 14 Remediated Local Validation:**
-  - `npx.cmd tsc --noEmit` (`0`), `npm.cmd run build` (`0`, Vite `v8.4.4`, `385ms`), `node --test .\tests\*.test.mjs` (**`70/70` passed**).
-  - `cargo check` (`0`), `cargo clippy --all-targets` (`0` errors), `npx.cmd tauri build --no-bundle` (`0`, `1m 23s`), `112/112` IPC parity, all `17` security invariants intact.
-  - `cargo test -- --test-threads=1`: **`165 passed, 12 failed`** (`153.58s`) — includes new Day 14 verified local FFmpeg import + MOV `16 kHz` mono PCM WAV extraction tests; remaining `12` failed strictly from local non-admin host sandbox (`mklink /J` / `%LOCALAPPDATA%`), all `12` of which passed cleanly on GitHub `windows-2022`.
-  - Patched `quick-xml` (`0.37` -> `0.42`) and `zip` (`2.6` -> `9.10.0`) to resolve all `8` RustSec advisories found by CI run `50461062538` `cargo-audit`.
-  - Upgraded `.github\workflows\day13-windows-release-validation.yml` pinned GitHub Actions to verified Node 24 (`v7`) SHAs (`checkout@v7.0.1`, `setup-node@v7.2.0` Cache v2, `upload-artifact@v7.0.2`).
-- **Remaining Mandatory Gates (`DAY_14_REMAINING_BLOCKERS.md`):**
-  1. Push Day 14 fixes & verify clean rerun on `windows-2022` (`175/175` tests + `0` `cargo-audit` findings + rebuilt MSI/NSIS bundles).
-  2. Authenticode Code Signing (`NotSigned`; `signtool.exe` & certificate absent).
-  3. Disposable Windows VM E2E (`VM-E2E-01`..`13` **`NOT RUN`**) and installer runtime (`INS-01`..`08` **`NOT RUN`**).
-  4. External production P-256 keys, HTTPS hosts, `FPM-MANIFEST-V1` manifests, verified Python pins (`package_mappings_verified: false`), `Hima-ASR-ONNX` legal clearance, and undocumented 3.0.4 specs.
+- **GitHub Actions CI Validation (`windows-2022`):**
+  - Run `50466476909` (`409742a`) and Run `50474061372` (`61dc486`) both concluded `success` on `windows-2022`.
+  - Day 15 audit preserved the `cargo fmt --check` `779`-hunk / `23`-file baseline formatting delta as non-blocking CI debt (`continue-on-error: true`).
+- **Day 16 Environment Discovery & Installer Runtime Status (`DAY_16_COMPLETION_REPORT.md`):**
+  - Primary host (`Windows 10 Pro` `26H2` `Build 26300.10251`, non-admin `DESKTOP-AUM1M0I\PC6`) lacks any disposable VM/hypervisor (`Hyper-V`, `Windows Sandbox`, `VirtualBox`, `VMware`, `QEMU` all absent).
+  - Run `50474061372` artifact ZIP download failed unauthenticated (`HTTP 401 Unauthorized`; `gh.exe` absent).
+  - **`MSI-01`..`MSI-08` (`0/8`):** **`NOT RUN`**
+  - **`NSIS-01`..`NSIS-08` (`0/8`):** **`NOT RUN`**
+  - **`VM-E2E-01`..`VM-E2E-13` (`0/13`) & live post-install functional/security probes:** **`NOT RUN`**
+- **Remaining Mandatory Gates (`DAY_16_FINAL_RELEASE_BLOCKERS.md`):**
+  1. Provision a disposable Windows 10/11 x64 VM (`Hyper-V` / `VirtualBox` / `VMware` / approved VM runner) with clean snapshots.
+  2. Download and hash-verify Run `50474061372` artifact `17304663197` via authenticated GitHub session (`gh` / browser).
+  3. Execute all runtime suites (`MSI-01`..`08`, `NSIS-01`..`08`, `VM-E2E-01`..`13`, post-install regression & ACL/registry checks).
+  4. Authenticode Code Signing (`0` certs in host stores; `NotSigned`).
+  5. External production P-256 keys, HTTPS hosts, `FPM-MANIFEST-V1` manifests, verified Python pins (`package_mappings_verified: false`), `Hima-ASR-ONNX` legal clearance, and undocumented `3.0.4` specs.
